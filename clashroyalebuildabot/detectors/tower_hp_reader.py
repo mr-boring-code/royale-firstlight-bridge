@@ -25,10 +25,10 @@ other pop-ups often cover it for a moment. So:
   bar's colour is still there. With neither number nor bar for
   ``RUBBLE_SECONDS``, it's rubble: 0 HP, for the rest of the battle. That's
   measured in seconds, not frames, so a pop-up over the bar for a few
-  frames doesn't topple a tower, however fast frames come.
-
-Until a tower's first reading, its HP is ``UNKNOWN_HP``: treated as
-standing, never as destroyed.
+  frames doesn't topple a tower, however fast frames come. An enemy
+  princess tower needs a confirmed HP reading before it can count as
+  rubble. Until then it stays ``UNKNOWN_HP`` and keeps its deployment
+  tiles locked.
 
 A number that is read can still be wrong: a troop, a spell or a damage
 number over it can make a digit misread or vanish for a frame. Towers can't
@@ -197,7 +197,8 @@ class TowerHPReader:
             princess = name in self._unseen_since
             if princess and last.hp == 0:
                 continue  # rubble doesn't come back
-            bar = bar_share(tower, "enemy" in name) >= BAR_SHARE
+            enemy = "enemy" in name
+            bar = bar_share(tower, enemy) >= BAR_SHARE
             if hp is not None and (princess or bar):
                 cap = full_hp(name, last.level)
                 filtered = self._filters[name].update(last.hp, hp, now, cap)
@@ -206,7 +207,7 @@ class TowerHPReader:
                     self._first_hp.setdefault(name, filtered)
             if not princess:
                 continue
-            if hp is not None or bar:
+            if hp is not None or bar or (enemy and last.hp == UNKNOWN_HP):
                 self._unseen_since[name] = None
                 continue
             since = self._unseen_since[name]

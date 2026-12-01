@@ -1,9 +1,15 @@
 import math
 import os
 from collections.abc import Iterable
+from dataclasses import replace
 
 import numpy as np
 
+from clashroyalebuildabot.bot.plays import placeable_tiles
+from clashroyalebuildabot.constants.device_screen import (
+    LEFT_PRINCESS_TILES,
+    RIGHT_PRINCESS_TILES,
+)
 from clashroyalebuildabot.detectors.tower_hp_reader import (
     CONFIRM_SECONDS,
     RECOVER_SECONDS,
@@ -19,6 +25,7 @@ from clashroyalebuildabot.game.towers import (
     Towers,
 )
 from clashroyalebuildabot.utils.image import load
+from tests.conftest import StateFactory
 
 DATA = os.path.join(os.path.dirname(__file__), "data", "numbers")
 # Real crops of each tower from one battle frame, and what they show.
@@ -127,6 +134,45 @@ def test_reset_forgets_levels() -> None:
 def test_unknown_until_first_reading() -> None:
     reader, _ = reader_and_clock()
     assert all(math.isinf(hp) for hp in hps(reader.latest()).values())
+
+
+def test_unread_enemy_towers_leave_their_deployment_tiles_locked(
+    state_factory: StateFactory,
+) -> None:
+    reader, clock = reader_and_clock()
+    # The ally HUD is readable while both enemy tower crops have no number
+    # or matching bar. This is still a battle, and both enemy lanes stay shut.
+    image = frame(
+        left_ally_princess="tower_right_ally_princess",
+        right_ally_princess="tower_right_ally_princess",
+        ally_king="tower_ally_king",
+    )
+    reader.run(image)
+    clock.now = 45.0
+    towers = reader.run(image)
+    tiles = placeable_tiles(replace(state_factory(), towers=towers))
+    assert [9, 20] not in tiles
+    assert towers.left_enemy_princess.hp == UNKNOWN_HP
+    assert towers.right_enemy_princess.hp == UNKNOWN_HP
+
+
+def test_only_previously_read_enemy_tower_can_unlock_its_lane(
+    state_factory: StateFactory,
+) -> None:
+    reader, clock = reader_and_clock()
+    image = frame(left_enemy_princess="tower_left_enemy_princess")
+    reader.run(image)
+    assert reader.run(image).left_enemy_princess.hp == 2030
+    reader.run(frame())
+    clock.now = RUBBLE_SECONDS - 0.1
+    assert reader.run(frame()).left_enemy_princess.hp == 2030
+    clock.now = RUBBLE_SECONDS
+    towers = reader.run(frame())
+    tiles = placeable_tiles(replace(state_factory(), towers=towers))
+    assert towers.left_enemy_princess.hp == 0
+    assert towers.right_enemy_princess.hp == UNKNOWN_HP
+    assert all(tile in tiles for tile in LEFT_PRINCESS_TILES)
+    assert all(tile not in tiles for tile in RIGHT_PRINCESS_TILES)
 
 
 def test_rubble_counts_only_after_a_while() -> None:
