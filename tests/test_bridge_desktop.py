@@ -112,8 +112,9 @@ def test_choose_mumu_requires_explicit_choice_for_multiple_running(
     assert launcher.choose_device(options) == stopped
 
 
+@pytest.mark.parametrize("launch_code", [0, 61003])
 def test_saved_mumu_can_resolve_adb_after_launch_without_game_input(
-    monkeypatch,
+    monkeypatch, launch_code,
 ):
     from threading import Event
 
@@ -132,12 +133,17 @@ def test_saved_mumu_can_resolve_adb_after_launch_without_game_input(
         ]
     )
     launch = Mock()
+    if launch_code:
+        launch.side_effect = runtime.subprocess.CalledProcessError(
+            launch_code, "MuMuManager launch"
+        )
     target = Mock(side_effect=["device", "1"])
     monkeypatch.setattr(mumu, "info", info)
     monkeypatch.setattr(mumu, "connect", Mock())
     monkeypatch.setattr(runtime.subprocess, "run", launch)
     monkeypatch.setattr(runtime, "target", target)
     assert mumu.prepare(Event(), Event())
+    assert mumu.owned == (launch_code == 0)
     assert mumu.device == "127.0.0.1:16448"
     assert launch.call_args.args[0][-1] == "launch"
     assert [call.args[1:] for call in target.call_args_list] == [

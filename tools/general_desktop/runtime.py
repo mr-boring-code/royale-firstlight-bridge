@@ -363,15 +363,23 @@ class MuMu:
             return False
         assert self.index is not None
         status = self.info(self.index)
+        launch_error = None
         if not status["is_process_started"]:
             if cancelled():
                 return False
-            self.owned = True
-            subprocess.run(
-                [str(MUMU_MANAGER), "control", "-v", self.index, "launch"],
-                check=True,
-                timeout=30,
-            )
+            try:
+                subprocess.run(
+                    [str(MUMU_MANAGER), "control", "-v", self.index, "launch"],
+                    check=True,
+                    timeout=30,
+                )
+            except subprocess.CalledProcessError as error:
+                if error.returncode != 61003:
+                    raise
+                # The selected instance can still be booting after this reply.
+                launch_error = error
+            else:
+                self.owned = True
         deadline = time.monotonic() + 75
         while not cancelled():
             status = self.info(self.index)
@@ -397,6 +405,11 @@ class MuMu:
                 ):
                     break
             if time.monotonic() >= deadline:
+                if launch_error is not None:
+                    raise RuntimeError(
+                        f"MuMu 启动实例 {self.index} 时返回 61003，"
+                        "等待 75 秒后仍未就绪。请在 MuMu 中打开该实例，再点重试检查。"
+                    ) from launch_error
                 raise RuntimeError("MuMu 未启动完成，或实例未启用 ADB。")
             shutdown.wait(1)
         if cancelled():
