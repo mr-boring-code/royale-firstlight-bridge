@@ -24,7 +24,7 @@ from loguru import logger
 import clashroyalebuildabot.bot.controller as controller_module
 from bridge.config import BridgeConfig
 from bridge.observation import ObservationAdapter
-from bridge.policy import PolicyBridge, SubprocessPolicy
+from bridge.policy import PolicyBridge, PolicyTransport, SubprocessPolicy
 from bridge.runner import BuildABotClient, _python_for, validate
 from clashroyalebuildabot.api import EventHub, create_app
 from clashroyalebuildabot.api.operations import operations
@@ -206,7 +206,7 @@ def dedicated_adb(device: str) -> Generator[None, None, None]:
 
 
 def warm_general(
-    policy: SubprocessPolicy, config: BridgeConfig, semantics: dict, meta: dict
+    policy: PolicyTransport, config: BridgeConfig, semantics: dict, meta: dict
 ) -> None:
     # A synthetic hand exercises the actual configured deck and the force-act transport.
     by_id = {card.id_: card for card in Cards.all()}
@@ -255,9 +255,7 @@ def warm_general(
         raise RuntimeError(
             "General did not honor force_act on the warmup hand. Check the FirstLight compatibility patch."
         )
-    logger.info(
-        "General ready. Click Start in the UI, then start the match manually in the emulator."
-    )
+    logger.info("General passed the offline warmup.")
 
 
 @contextmanager

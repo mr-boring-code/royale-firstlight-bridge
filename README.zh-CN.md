@@ -2,7 +2,7 @@
 
 简体中文 · [English](README.md)
 
-在 Windows 上通过 BuildABot 的本地网页界面运行 FirstLight General，支持 Android 12L 模拟器。程序通过 ADB `screencap` 读取游戏画面，再通过 BuildABot 的外部策略 API 执行出牌点击。
+在 Windows 上运行 FirstLight General，支持 Android 12L 模拟器。桌面启动器显示实时画面、状态和卡组，也可以使用 BuildABot 的本地网页界面。
 
 - 提交出牌后等待画面确认。确认失败后，换一个合法落点重试一次。
 - 部队和建筑避开最底一排。首次读到已摧毁塔的血量为 0 时，模型可以继续运行。
@@ -21,7 +21,7 @@
    copy config.example.yaml config.yaml
    ```
 
-2. 在 `config.yaml` 中把 `adb.device_serial` 改为模拟器的 ADB 序列号，并让 `bot.deck` 与游戏里装备的卡组一致。默认 `own_deck` 对应示例卡组。换卡组时，在 `bridge/config.json` 的 `own_deck` 里填写八张卡的 ID，顺序与 `bot.deck` 一致。可通过本地 API 的 `/api/meta` 查询卡牌 ID。
+2. 在 `config.yaml` 中把 `adb.device_serial` 改为模拟器的实际 ADB 序列号。桌面版首次读取 `bot.deck` 作为默认卡组，也可以从窗口读取并保存游戏卡组。
 3. 在 FirstLight 自己的 `.venv` 里安装 Python 依赖。本项目使用 [FirstLight 提交 `4c82496`](https://github.com/Jaasssoooonnnnn/FirstLight_CR/commit/4c82496ad5af49a3c7ea2392f26ff7bac33d9707) 验证。使用与 GPU 兼容的 PyTorch 版本，或在 `bridge/config.json` 中设置 `"device": "cpu"`。从 [FirstLight 模型目录](https://github.com/Jaasssoooonnnnn/FirstLight_CR/tree/main/checkpoints) 获取 `checkpoints/General/checkpoint-step-00000460.pt`。
 4. 如果当前 FirstLight 的 JSON 服务还没有把 `force_act` 传给策略会话，请在本仓库根目录应用 [FirstLight 兼容补丁](patches/firstlight/force-act-service.patch)。
 
@@ -30,20 +30,27 @@
    ```
 
    如果克隆时用了不同的文件夹名，将命令里的 `royale-firstlight-bridge` 改为实际目录名。
-5. 在模拟器里打开游戏，再从 CMD 运行启动器。浏览器会打开本地界面 `http://127.0.0.1:8765/`。先点网页里的 **Start** 启用机器人，再去模拟器手动开始对局。网页里的 **Pause** 可暂停，**Stop** 可停止机器人。在 CMD 按 `Ctrl+C` 可以退出整个启动器。
+5. 双击 **`Start-General-Desktop.vbs`** 打开桌面窗口。启动器会按配置的 ADB 地址连接模拟器，并可启动地址匹配的 MuMu 实例。看到 **「已就绪，去游戏里点 Battle」** 后，再在游戏里手动开始。窗口提供 **「停止 General」** 与 **「退出」**，识别到结算后会停止并保留画面。
 
-   ```cmd
-   Start-General.cmd
-   ```
+## 在桌面窗口换卡组
+
+在模拟器里打开游戏的 **卡组（Decks）** 页，回到顶部并完整显示八张牌。点桌面窗口的 **「读取游戏卡组」**，核对顺序后确认。确认时会复读画面，如果卡组已变更，窗口会请你重新读取。也可以使用 **「从剪贴板导入」**。两种方式都按相同顺序更新 BuildABot 和 FirstLight。桌面记录存放在本机的 `debug/general-desktop/`。
+
+读取画面目前按当前客户端的四列两行卡组页布局识别八张普通卡，塔兵仅支持默认公主塔。请核对预览中的卡牌和顺序。游戏页使用不同布局时，可使用分享链接导入。大厅或结算识别需要校准时，可使用 `tools/calibrate_screens.py`。
+
+## 网页启动器
+
+运行 `Start-General.cmd`，打开 `http://127.0.0.1:8765/` 后点 **Start**。此入口使用 `config.yaml` 的 `bot.deck` 与 `bridge/config.json` 的 `own_deck`，两者必须始终同顺序。可通过本地 API 的 `/api/meta` 查询卡牌 ID。
 
 ## 离线自检
 
 ```cmd
 Start-General.cmd --check
+uv run python -m tools.general_desktop --check
 uv run pytest tests/test_bridge.py tests/test_valid_tiles.py tests/test_screencap.py
 ```
 
-`--check` 使用合成手牌加载 General，并检查网页界面启动时机器人处于停止状态。这个模式不连接模拟器。如果游戏客户端的结算画面布局不同，可以用 `tools/calibrate_screens.py` 和本机截图校准。校准结果保存在本地。
+两个自检都用合成手牌验证 General 推理，无需连接模拟器。桌面自检还会验证已保存的卡组，网页自检会确认网页界面启动时机器人处于停止状态。
 
 ## 项目资料
 

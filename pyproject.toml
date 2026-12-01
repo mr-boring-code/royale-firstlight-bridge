@@ -86,6 +86,7 @@ ignore = ["E501", "E231", "E222"]
 "tests/test_bridge*.py" = ["ANN"]
 "tests/test_screencap.py" = ["ANN"]
 "tools/**" = ["T20"]
+"tools/general_desktop/**" = ["RUF001", "RUF003"]
 "bridge/runner.py" = ["T20"]
 "bridge/firstlight_smoke.py" = ["T20"]
 
@@ -95,7 +96,7 @@ indent-style = "space"
 
 [tool.ty.src]
 # The smoke worker imports Torch and FirstLight from FirstLight's separate venv.
-exclude = ["bridge/firstlight_smoke.py"]
+exclude = ["bridge/firstlight_smoke.py", "tools/general_desktop/policy_service.py"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
