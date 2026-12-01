@@ -1,0 +1,13 @@
+[package]
+name = "general-play-scheduler"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+publish = false
+
+[lib]
+name = "_scheduler"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "=0.24.2", features = ["extension-module", "abi3-py312", "generate-import-lib"] }

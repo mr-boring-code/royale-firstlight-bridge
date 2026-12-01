@@ -27,3 +27,7 @@ crbab-venv/
 /.pytest_cache/
 /.ruff_cache/
 /site/
+
+/bridge/_scheduler.pyd
+/bridge/_scheduler.abi3.so
+/native/scheduler/target/

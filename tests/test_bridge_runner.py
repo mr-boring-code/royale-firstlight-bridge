@@ -75,3 +75,16 @@ def test_validate_checks_local_checkpoint_and_semantics():
     semantics = validate(config)
     assert semantics["schema"] == "firstlight-buildabot-unit-map.v1"
     assert "knight" in semantics["units"]
+
+
+@pytest.mark.parametrize("action_frame", [41, 42])
+def test_http_snapshot_requires_same_battle_frame(monkeypatch, action_frame):
+    client = BuildABotClient("http://localhost:8000/api")
+    state = {"screen": "in_game", "frame": 42}
+    actions = {"frame": action_frame, "cards": []}
+    monkeypatch.setattr(client, "state", lambda: state)
+    monkeypatch.setattr(client, "actions", lambda: actions)
+
+    assert client.snapshot() == (
+        (state, actions) if action_frame == 42 else None
+    )

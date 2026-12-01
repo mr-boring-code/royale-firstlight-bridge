@@ -14,6 +14,8 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
+from tools.build_scheduler import build_scheduler
+
 ROOT = Path(__file__).resolve().parents[1]
 APP_FILES = ("pyproject.toml", "LICENSE.md", "README.md", "README.zh-CN.md")
 APP_DIRS = ("bridge", "clashroyalebuildabot", "media")
@@ -77,6 +79,7 @@ def build(out: Path) -> None:
         raise RuntimeError(
             "Build with the locked Windows x64 Python 3.12 environment."
         )
+    build_scheduler()
     runtime = Path(sys.base_prefix)
     compiler = (
         Path(os.environ["WINDIR"])

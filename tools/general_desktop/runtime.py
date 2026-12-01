@@ -23,6 +23,7 @@ from loguru import logger
 
 import clashroyalebuildabot.bot.controller as controller_module
 import clashroyalebuildabot.detectors.state_reader as state_reader_module
+from bridge._scheduler import BattleSession
 from bridge.config import ROOT as REPO
 from bridge.config import BridgeConfig
 from bridge.policy import PolicyBridge
@@ -115,7 +116,6 @@ MUMU_MANAGER = (
 )
 GAME_PACKAGE = "com.supercell.clashroyale"
 GAME_ACTIVITY = f"{GAME_PACKAGE}/com.supercell.titan.GameApp"
-RESULT_SCREENS = {ScreenName.END_OF_GAME, ScreenName.BYPASS_END_OF_GAME}
 ENDED_PHASES = {"finished", "finished_existing", "lobby_after"}
 DECK_READABLE_PHASES = {"waiting", "ready", "matching"}
 SIZE = SCREENSHOT_WIDTH, SCREENSHOT_HEIGHT
@@ -576,76 +576,50 @@ class BattleGate:
 
     def __init__(self, emit: Callable[[str, Any], None]) -> None:
         self.emit = emit
-        self.phase = "waiting"
-        self.armed = False
-        self.lobby_frames = 0
+        self.session = BattleSession()
         self.lock = Lock()
+
+    @property
+    def phase(self) -> str:
+        return self.session.phase
+
+    @property
+    def armed(self) -> bool:
+        return self.session.armed
 
     def observe(self, screen: ScreenName) -> None:
         with self.lock:
-            self._observe(screen)
-
-    def _observe(self, screen: ScreenName) -> None:
-        if self.phase in ENDED_PHASES | {"reading_deck", "reconfiguring"}:
-            return
-        if self.phase == "playing":
-            if screen in RESULT_SCREENS:
-                self.set_phase("finished")
-            elif screen == ScreenName.LOBBY:
-                self.set_phase("lobby_after")
-            return
-        if screen == ScreenName.LOBBY:
-            self.lobby_frames += 1
-            if self.lobby_frames >= 2:
-                self.armed = True
-                self.set_phase("ready")
-        else:
-            self.lobby_frames = 0
-            if screen == ScreenName.IN_GAME:
-                self.set_phase("playing" if self.armed else "spectating")
-            elif screen in RESULT_SCREENS:
-                self.armed = False
-                self.set_phase(
-                    "finished_existing"
-                    if self.phase == "spectating"
-                    else "waiting"
-                )
-            elif self.phase != "spectating":
-                self.set_phase("matching" if self.armed else "waiting")
-
-    def set_phase(self, value: str) -> None:
-        if self.phase != value:
-            self.phase = value
-            self.emit("phase", value)
+            previous = self.phase
+            self.session.observe(screen.value)
+            if self.phase != previous:
+                self.emit("phase", self.phase)
 
     def begin_deck_read(self) -> None:
         with self.lock:
-            if self.phase not in DECK_READABLE_PHASES:
+            if not self.session.begin_deck_read():
                 raise DeckError(
                     "当前正在对局，请等结算或停止 General 后再读取。"
                 )
-            self.armed = False
-            self.lobby_frames = 0
-            self.set_phase("reading_deck")
+            self.emit("phase", self.phase)
 
     def end_deck_read(self) -> None:
         with self.lock:
-            if self.phase == "reading_deck":
-                self.set_phase("waiting")
+            previous = self.phase
+            self.session.end_deck_read()
+            if self.phase != previous:
+                self.emit("phase", self.phase)
 
     def begin_swap(self, from_screen: bool = False) -> None:
         with self.lock:
-            required_phase = "reading_deck" if from_screen else "ready"
-            if self.phase != required_phase:
+            if not self.session.begin_swap(from_screen):
                 raise DeckError("画面已离开大厅。请在停止后重新导入。")
-            self.phase = "reconfiguring"
 
     def cancel_swap(self) -> None:
         with self.lock:
-            if self.phase == "reconfiguring":
-                self.armed = False
-                self.lobby_frames = 0
-                self.set_phase("waiting")
+            previous = self.phase
+            self.session.cancel_swap()
+            if self.phase != previous:
+                self.emit("phase", self.phase)
 
 
 class LocalPlayClient:

@@ -23,6 +23,8 @@
 
 准备 Python 3.12、[uv](https://docs.astral.sh/uv/)、Git，以及可用 ADB 连接的 Android 12L 模拟器。把本仓库和 [FirstLight CR](https://github.com/Jaasssoooonnnnn/FirstLight_CR) 放在同一个上级目录下。策略服务需要 FirstLight 的 Python 环境和 General 模型权重，视觉桥接直接使用模拟器画面。
 
+源码开发还需要 Rust 1.82 或更高版本和本机链接工具。首次运行、运行测试或修改 Rust 调度代码后，先执行 `uv run python -m tools.build_scheduler`。Windows 玩家 ZIP 已附带编译好的调度模块。
+
 1. 在本仓库根目录安装 BuildABot 的依赖、ADB 和视觉识别模型，再复制配置模板。
 
    ```cmd

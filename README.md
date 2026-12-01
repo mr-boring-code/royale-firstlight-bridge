@@ -23,6 +23,8 @@ The package contains the desktop Python runtime. FirstLight's policy environment
 
 Use Python 3.12, [uv](https://docs.astral.sh/uv/), Git, and an Android 12L emulator reachable by ADB. Keep this checkout beside [FirstLight CR](https://github.com/Jaasssoooonnnnn/FirstLight_CR). The policy service only needs FirstLight's Python environment and General checkpoint. The visual bridge does not use FirstLight's offline Android engine.
 
+Source builds require Rust 1.82 or newer and a native linker. Run `uv run python -m tools.build_scheduler` before starting from source or running tests, and rebuild after changing the Rust scheduler. The Windows player ZIP includes the compiled module.
+
 1. Set up the BuildABot environment, ADB, and detector weights from this repository root.
 
    ```cmd

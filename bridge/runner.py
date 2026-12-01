@@ -75,6 +75,16 @@ class BuildABotClient:
     def actions(self) -> dict:
         return self._request("GET", "/actions")
 
+    def snapshot(self) -> tuple[dict, dict] | None:
+        state = self.state()
+        actions = self.actions()
+        if (
+            state.get("screen") == "in_game"
+            and state["frame"] != actions["frame"]
+        ):
+            return None
+        return state, actions
+
     def play(
         self,
         *,
@@ -142,14 +152,17 @@ def run(config: BridgeConfig) -> None:
     bridge = PolicyBridge(config, semantics, client, policy)
     try:
         while True:
-            state = client.state()
-            actions = client.actions()
-            results = bridge.step(state, meta, actions)
-            if results:
-                print(
-                    json.dumps({"frame": state["frame"], "results": results}),
-                    flush=True,
-                )
+            snapshot = client.snapshot()
+            if snapshot is not None:
+                state, actions = snapshot
+                results = bridge.step(state, meta, actions)
+                if results:
+                    print(
+                        json.dumps(
+                            {"frame": state["frame"], "results": results}
+                        ),
+                        flush=True,
+                    )
             time.sleep(config.poll_interval)
     except KeyboardInterrupt:
         pass

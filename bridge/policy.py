@@ -7,15 +7,16 @@ import logging
 import subprocess
 import sys
 import uuid
-from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Protocol
 
+from ._scheduler import PlayScheduler
 from .defense import plan_defense
 from .observation import ObservationAdapter
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from ._scheduler import Dispatch
     from .config import BridgeConfig
 
 FIRST_DECISION_TICK = 90
@@ -93,24 +94,6 @@ class SubprocessPolicy:
                 self.process.wait()
 
 
-@dataclass(frozen=True)
-class ScheduledAction:
-    card_id: int
-    hand_slot: int
-    tile_x: int
-    tile_y: int
-    due_tick: int
-    defense_tracks: frozenset[int] = frozenset()
-    defense_tiles: frozenset[tuple[int, int]] | None = None
-
-
-@dataclass(frozen=True)
-class SubmittedAction:
-    action: ScheduledAction
-    frame: int
-    retry: bool
-
-
 class PolicyBridge:
     """Own episode timing, hold-latest observations and a serialized action queue."""
 
@@ -131,10 +114,7 @@ class PolicyBridge:
         self.next_decision_tick = FIRST_DECISION_TICK
         self.last_tick = -1
         self.last_frame: int | None = None
-        self.queue: list[ScheduledAction] = []
-        self.submitted_cards: set[int] = set()
-        self.last_submission: SubmittedAction | None = None
-        self.retryable: dict[int, ScheduledAction] = {}
+        self.scheduler = PlayScheduler()
         self.wait_started_tick: int | None = None
         self.last_wait_battle: Mapping[str, Any] | None = None
         self.defended_tracks: set[int] = set()
@@ -144,13 +124,10 @@ class PolicyBridge:
             self.policy.request({"op": "end"})
         self.active = False
         self.episode_id = None
-        self.queue.clear()
+        self.scheduler.end(battle_ended)
         self.wait_started_tick = None
         self.last_wait_battle = None
         if battle_ended:
-            self.submitted_cards.clear()
-            self.last_submission = None
-            self.retryable.clear()
             self.defended_tracks.clear()
         self.last_tick = -1
         self.last_frame = None
@@ -226,7 +203,7 @@ class PolicyBridge:
     ) -> list[Mapping[str, Any]]:
         if (
             state.get("pending_play") is not None
-            or self.queue
+            or self.scheduler.queued
             or actions.get("blocked_by") is not None
         ):
             return []
@@ -235,7 +212,7 @@ class PolicyBridge:
             for card in actions.get("cards", [])
             if card.get("card_id") in hand
             and hand[card["card_id"]]["hand_index"] == card["hand_index"]
-            and card["card_id"] not in self.submitted_cards
+            and not self.scheduler.submitted(card["card_id"])
             and card["tiles"]
         ]
 
@@ -344,16 +321,12 @@ class PolicyBridge:
                     raise RuntimeError(
                         "FirstLight returned a play outside the defense mask"
                     )
-            self.queue.append(
-                ScheduledAction(
-                    card_id=int(action["card_id"]),
-                    hand_slot=int(action["hand_slot"]),
-                    tile_x=int(target[0]),
-                    tile_y=int(target[1]),
-                    due_tick=tick + int(action.get("execute_offset_ticks", 0)),
-                    defense_tracks=defense.tracks if defense else frozenset(),
-                    defense_tiles=defense_tiles,
-                )
+            self.scheduler.enqueue(
+                int(action["card_id"]),
+                (int(target[0]), int(target[1])),
+                tick + int(action.get("execute_offset_ticks", 0)),
+                list(defense.tracks) if defense else [],
+                list(defense_tiles) if defense_tiles is not None else None,
             )
             if defense is not None:
                 break
@@ -361,147 +334,53 @@ class PolicyBridge:
         self.last_frame = state["frame"]
         self.next_decision_tick = tick + DECISION_TICKS
 
-    def _execute_due(
-        self,
-        state: Mapping[str, Any],
-        tick: int,
-        hand: Mapping[int, Mapping[str, Any]],
+    def _dispatch(
+        self, play: Dispatch | None, state: Mapping[str, Any]
     ) -> list[dict]:
-        if state.get("pending_play") is not None or not self.queue:
+        if play is None:
             return []
-        action = self.queue[0]
-        if action.due_tick > tick:
-            return []
-        if action.card_id not in hand:
-            self.queue.pop(0)
+        if play.drop_reason is not None:
             return [
                 {
                     "status": "dropped",
-                    "reason": "card_not_in_hand",
-                    "card_id": action.card_id,
+                    "reason": play.drop_reason,
+                    "card_id": play.card_id,
                 }
             ]
-        if action.card_id in self.submitted_cards:
-            self.queue.pop(0)
-            return [
-                {
-                    "status": "dropped",
-                    "reason": "card_already_submitted",
-                    "card_id": action.card_id,
-                }
-            ]
-        self.queue.pop(0)
-        return self._submit(action, state, hand[action.card_id])
-
-    def _submit(
-        self,
-        action: ScheduledAction,
-        state: Mapping[str, Any],
-        card: Mapping[str, Any],
-        *,
-        retry: bool = False,
-    ) -> list[dict]:
-        options = {"expected_card_id": action.card_id} if retry else {}
+        assert play.hand_index is not None
+        x, y = play.tile
+        retry_flag = {"retry": True} if play.retry else {}
         try:
             response = self.client.play(
-                hand_index=int(card["hand_index"]),
-                tile_x=action.tile_x,
-                tile_y=action.tile_y,
+                hand_index=play.hand_index,
+                tile_x=x,
+                tile_y=y,
                 frame=int(state["frame"]),
                 max_age=self.config.max_action_age,
-                **options,
+                **({"expected_card_id": play.card_id} if play.retry else {}),
             )
         except Exception as error:
             return [
                 {
                     "status": "rejected",
                     "reason": getattr(error, "reason", type(error).__name__),
-                    "card_id": action.card_id,
-                    **({"retry": True} if retry else {}),
+                    "card_id": play.card_id,
+                    **retry_flag,
                 }
             ]
-        self.submitted_cards.add(action.card_id)
-        self.defended_tracks.update(action.defense_tracks)
-        # Older clients may not return a receipt; those taps stay protected.
-        frame = response.get("frame")
-        self.last_submission = (
-            SubmittedAction(action, frame, retry)
-            if frame is not None
-            else None
-        )
+        self.scheduler.accepted(play, response.get("frame"))
+        self.defended_tracks.update(play.defense_tracks)
         return [
             {
                 "status": "played",
-                "card_id": action.card_id,
-                "hand_index": int(card["hand_index"]),
-                "tile_x": action.tile_x,
-                "tile_y": action.tile_y,
+                "card_id": play.card_id,
+                "hand_index": play.hand_index,
+                "tile_x": x,
+                "tile_y": y,
                 "response": response,
-                **({"retry": True} if retry else {}),
+                **retry_flag,
             }
         ]
-
-    def _read_play_resolution(self, state: Mapping[str, Any]) -> None:
-        receipt = self.last_submission
-        resolution = state.get("last_play_resolution")
-        if (
-            receipt is None
-            or resolution is None
-            or resolution["frame"] != receipt.frame
-            or resolution["card_id"] != receipt.action.card_id
-        ):
-            return
-        self.last_submission = None
-        logger.info(
-            "play_resolution %s", json.dumps(resolution, sort_keys=True)
-        )
-        if resolution["status"] == "failed" and not receipt.retry:
-            self.retryable[receipt.action.card_id] = receipt.action
-
-    def _retry_failed_play(
-        self,
-        state: Mapping[str, Any],
-        actions: Mapping[str, Any],
-        hand: Mapping[int, Mapping[str, Any]],
-    ) -> list[dict]:
-        if not self.retryable or actions.get("blocked_by") is not None:
-            return []
-        for legal in actions.get("cards", []):
-            card_id = legal.get("card_id")
-            previous = self.retryable.get(card_id)
-            card = hand.get(card_id)
-            if (
-                previous is None
-                or card is None
-                or legal["hand_index"] != card["hand_index"]
-            ):
-                continue
-            origin = (previous.tile_x, previous.tile_y)
-            places = [
-                (x, y)
-                for x, y in legal["tiles"]
-                if (x, y) != origin
-                and (previous.tile_y != 0 or y > 0)
-                and (
-                    previous.defense_tiles is None
-                    or (x, y) in previous.defense_tiles
-                )
-            ]
-            if not places:
-                continue
-            x, y = min(
-                places,
-                key=lambda tile: (
-                    abs(tile[0] - origin[0]) + abs(tile[1] - origin[1]),
-                    tile,
-                ),
-            )
-            del self.retryable[card_id]
-            self.wait_started_tick = None
-            return self._submit(
-                replace(previous, tile_x=x, tile_y=y), state, card, retry=True
-            )
-        return []
 
     def step(
         self,
@@ -520,19 +399,38 @@ class PolicyBridge:
             for item in state["battle"]["hand"]
             if item.get("card_id") is not None
         }
-        self._read_play_resolution(state)
-        # A partial hand read cannot establish that a card has left the hand.
-        if len(hand) == 4:
-            self.submitted_cards.intersection_update(hand)
-            self.retryable = {
-                card_id: action
-                for card_id, action in self.retryable.items()
-                if card_id in hand
-            }
-        if state.get("pending_play") is None:
-            retry = self._retry_failed_play(state, actions, hand)
-            if retry:
-                return retry
+        resolution = state.get("last_play_resolution")
+        matched = self.scheduler.observe(
+            {card_id: item["hand_index"] for card_id, item in hand.items()},
+            (
+                resolution["frame"],
+                resolution["card_id"],
+                resolution["status"] == "failed",
+            )
+            if resolution is not None
+            else None,
+        )
+        if matched:
+            logger.info(
+                "play_resolution %s", json.dumps(resolution, sort_keys=True)
+            )
+        pending = state.get("pending_play") is not None
+        if not pending and actions.get("blocked_by") is None:
+            candidates = [
+                (
+                    card["card_id"],
+                    card["hand_index"],
+                    [(x, y) for x, y in card["tiles"]],
+                )
+                for card in actions.get("cards", [])
+                if card.get("card_id") is not None
+                and self.scheduler.needs_retry(card["card_id"])
+            ]
+            if candidates:
+                retry = self.scheduler.take_retry(candidates)
+                if retry is not None:
+                    self.wait_started_tick = None
+                    return self._dispatch(retry, state)
         available = self._available_cards(state, actions, hand)
         force_cards = (
             available
@@ -543,10 +441,12 @@ class PolicyBridge:
         # A full window without any new decision does not establish a WAIT streak.
         if not force_cards or tick - self.last_tick >= FORCE_ACT_WAIT_TICKS:
             self.wait_started_tick = None
-        if self.active and state.get("pending_play") is not None:
+        if self.active and pending:
             return []
-        if self.active and self.queue and self.queue[0].due_tick <= tick:
-            return self._execute_due(state, tick, hand)
+        if self.active and self.scheduler.due(tick):
+            return self._dispatch(
+                self.scheduler.take_due(tick, pending), state
+            )
         if not self.active:
             self._start(state, meta, actions, tick)
             if tick >= FIRST_DECISION_TICK:
@@ -561,4 +461,4 @@ class PolicyBridge:
                 self._decide(
                     state, meta, actions, tick, force_cards, available
                 )
-        return self._execute_due(state, tick, hand)
+        return self._dispatch(self.scheduler.take_due(tick, pending), state)

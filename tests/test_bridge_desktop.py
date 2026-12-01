@@ -144,3 +144,33 @@ def test_saved_mumu_can_resolve_adb_after_launch_without_game_input(
         ("get-state",),
         ("shell", "getprop", "sys.boot_completed"),
     ]
+
+
+@pytest.mark.parametrize(
+    "result",
+    [ScreenName.END_OF_GAME, ScreenName.BYPASS_END_OF_GAME, ScreenName.LOBBY],
+)
+def test_finished_session_ignores_late_battle_and_lobby_frames(result):
+    emit = Mock()
+    gate = BattleGate(emit)
+    for screen in [
+        ScreenName.LOBBY,
+        ScreenName.LOBBY,
+        ScreenName.IN_GAME,
+        result,
+    ]:
+        gate.observe(screen)
+    phase = gate.phase
+    assert phase == (
+        "lobby_after" if result == ScreenName.LOBBY else "finished"
+    )
+    emit.reset_mock()
+    for screen in [
+        ScreenName.IN_GAME,
+        ScreenName.LOBBY,
+        ScreenName.LOBBY,
+        ScreenName.IN_GAME,
+    ]:
+        gate.observe(screen)
+    assert gate.phase == phase
+    emit.assert_not_called()
