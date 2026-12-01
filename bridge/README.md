@@ -19,7 +19,10 @@ The adapter receives visual hand, elixir, tower HP, and detected enemy positions
 
 ## Offline validation
 
+From a source checkout, build the scheduler with Rust 1.82 or newer and a native linker before running the bridge checks.
+
 ```cmd
+uv run python -m tools.build_scheduler
 uv run python -m bridge.runner --validate
 uv run pytest tests/test_bridge.py tests/test_bridge_contract.py tests/test_bridge_runner.py
 ```

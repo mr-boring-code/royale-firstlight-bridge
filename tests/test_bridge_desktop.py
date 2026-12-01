@@ -101,11 +101,12 @@ def test_choose_mumu_requires_explicit_choice_for_multiple_running(
         runtime.MuMu, "discover", lambda: [first, second, other, stopped]
     )
     options = SetupOptions(tmp_path)
-    launcher = runtime.Runtime(Mock(), Mock(), options)
+    emit = Mock()
+    launcher = runtime.Runtime(emit, Mock(), options)
     launcher.commands.put(("choose_device", "3"))
     launcher.commands.put(("choose_device", "2"))
     assert launcher.choose_device(options) == second
-    launcher.emit.assert_any_call("phase", "choose_device")
+    emit.assert_any_call("phase", "choose_device")
 
     options.complete = True
     options.instance_id = stopped.index
@@ -114,7 +115,8 @@ def test_choose_mumu_requires_explicit_choice_for_multiple_running(
 
 @pytest.mark.parametrize("launch_code", [0, 61003])
 def test_saved_mumu_can_resolve_adb_after_launch_without_game_input(
-    monkeypatch, launch_code,
+    monkeypatch,
+    launch_code,
 ):
     from threading import Event
 
@@ -125,7 +127,21 @@ def test_saved_mumu_can_resolve_adb_after_launch_without_game_input(
         side_effect=[
             {"is_process_started": False},
             {
+                "is_process_started": False,
+                "is_android_started": False,
+                "adb_host_ip": "127.0.0.1",
+                "adb_port": 16384,
+            },
+            {
                 "is_process_started": True,
+                "is_android_started": False,
+                "pid": 34,
+                "adb_host_ip": "127.0.0.1",
+                "adb_port": 16384,
+            },
+            {
+                "is_process_started": True,
+                "is_android_started": True,
                 "pid": 34,
                 "adb_host_ip": "127.0.0.1",
                 "adb_port": 16448,
@@ -145,6 +161,7 @@ def test_saved_mumu_can_resolve_adb_after_launch_without_game_input(
     assert mumu.prepare(Event(), Event())
     assert mumu.owned == (launch_code == 0)
     assert mumu.device == "127.0.0.1:16448"
+    assert all(call.args[0] == mumu.device for call in target.call_args_list)
     assert launch.call_args.args[0][-1] == "launch"
     assert [call.args[1:] for call in target.call_args_list] == [
         ("get-state",),

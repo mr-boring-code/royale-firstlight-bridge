@@ -390,7 +390,11 @@ class MuMu:
             ):
                 self.pid = status["pid"]
             self.device = mumu_address(status)
-            if self.device:
+            if (
+                status["is_process_started"]
+                and status["is_android_started"]
+                and self.device
+            ):
                 self.connect()
                 if (
                     target(self.device, "get-state", check=False) == "device"

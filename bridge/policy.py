@@ -256,6 +256,11 @@ class PolicyBridge:
         request["observation"] = observation
         response = self.policy.request(request)
         decoded = response.get("actions", [])
+        for action in decoded:
+            if action.get("kind") == "play_card":
+                slot = action.get("hand_slot")
+                if type(slot) is not int or not 0 <= slot < 4:
+                    raise ValueError("play_card requires hand_slot in 0..3")
         waited = bool(decoded) and all(
             action.get("kind") == "wait" for action in decoded
         )

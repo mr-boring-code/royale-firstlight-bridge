@@ -369,6 +369,25 @@ def play_action(slot=0, card_id=DECK[0], x=4, y=5, offset=1):
     }
 
 
+@pytest.mark.parametrize(
+    "slot_fields",
+    [{}, {"hand_slot": None}, {"hand_slot": "wrong"}, {"hand_slot": 4}],
+)
+def test_bad_hand_slot_rejects_decision_before_queuing_any_card(slot_fields):
+    malformed = play_action(offset=0)
+    del malformed["hand_slot"]
+    malformed.update(slot_fields)
+    client = FakeClient()
+    policy = FakePolicy(
+        [{"ok": True, "actions": [play_action(offset=0), malformed]}]
+    )
+    bridge = PolicyBridge(config(), SEMANTICS, client, policy)
+    with pytest.raises(ValueError, match="hand_slot"):
+        bridge.step(state(90), META, actions())
+    assert not bridge.scheduler.queued
+    assert not client.plays
+
+
 def test_policy_bridge_runs_warmup_then_executes_a_model_action():
     client = FakeClient()
     policy = FakePolicy([{"ok": True, "actions": [play_action()]}])
