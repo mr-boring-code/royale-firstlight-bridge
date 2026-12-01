@@ -1,0 +1,16 @@
+bot:
+  policy: external
+  deck: [knight, archers, minions, arrows, fireball, giant, minipekka, musketeer]
+  auto_start_game: false
+  load_deck: false
+  log_level: INFO
+
+adb:
+  device_serial: "127.0.0.1:5555"
+  frame_source: screencap
+
+visuals:
+  show_images: true
+
+ingame:
+  play_action: 1.5

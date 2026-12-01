@@ -1,0 +1,525 @@
+{
+  "entity_archetype_catalog_id": "8945cd3e8e35b758b673f114d7c55ab8b263b5a1b6b8bfaf27573362fea5d714",
+  "missing_policy": "error",
+  "name_normalization": "lowercase_ascii_alnum",
+  "schema": "firstlight-buildabot-unit-map.v1",
+  "source_release": "nr_15.535.13_release_ff1c6c29",
+  "units": {
+    "archer": {
+      "archetype_key": "form:Archer",
+      "entity_kind": "character",
+      "native_data_global_id": 34000001
+    },
+    "archer_queen": {
+      "archetype_key": "form:ArcherQueen",
+      "entity_kind": "character",
+      "native_data_global_id": 34000093
+    },
+    "baby_dragon": {
+      "archetype_key": "form:BabyDragon",
+      "entity_kind": "character",
+      "native_data_global_id": 34000015
+    },
+    "balloon": {
+      "archetype_key": "form:Balloon",
+      "entity_kind": "character",
+      "native_data_global_id": 34000006
+    },
+    "bandit": {
+      "archetype_key": "form:Assassin",
+      "entity_kind": "character",
+      "native_data_global_id": 34000044
+    },
+    "barbarian": {
+      "archetype_key": "form:Barbarian",
+      "entity_kind": "character",
+      "native_data_global_id": 34000009
+    },
+    "barbarian_hut": {
+      "archetype_key": "form:BarbarianHut",
+      "entity_kind": "building",
+      "native_data_global_id": 35000007
+    },
+    "bat": {
+      "archetype_key": "form:Bat",
+      "entity_kind": "character",
+      "native_data_global_id": 34000050
+    },
+    "battle_healer": {
+      "archetype_key": "form:BattleHealer",
+      "entity_kind": "character",
+      "native_data_global_id": 34000075
+    },
+    "battle_ram": {
+      "archetype_key": "form:BattleRam",
+      "entity_kind": "character",
+      "native_data_global_id": 34000039
+    },
+    "berserker": {
+      "archetype_key": "form:Berserker",
+      "entity_kind": "character",
+      "native_data_global_id": 932239209
+    },
+    "bomb_tower": {
+      "archetype_key": "form:BombTower",
+      "entity_kind": "building",
+      "native_data_global_id": 35000006
+    },
+    "bomber": {
+      "archetype_key": "form:Bomber",
+      "entity_kind": "character",
+      "native_data_global_id": 34000013
+    },
+    "boss_bandit": {
+      "archetype_key": "form:BossBandit",
+      "entity_kind": "character",
+      "native_data_global_id": 2145947791
+    },
+    "bowler": {
+      "archetype_key": "form:Bowler",
+      "entity_kind": "character",
+      "native_data_global_id": 34000035
+    },
+    "brawler": {
+      "archetype_key": "form:GoblinBrawler",
+      "entity_kind": "character",
+      "native_data_global_id": 34000060
+    },
+    "cannon": {
+      "archetype_key": "form:Cannon",
+      "entity_kind": "building",
+      "native_data_global_id": 35000002
+    },
+    "cannon_cart": {
+      "archetype_key": "form:MovingCannon",
+      "entity_kind": "character",
+      "native_data_global_id": 34000053
+    },
+    "dark_prince": {
+      "archetype_key": "form:DarkPrince",
+      "entity_kind": "character",
+      "native_data_global_id": 34000026
+    },
+    "dart_goblin": {
+      "archetype_key": "form:BlowdartGoblin",
+      "entity_kind": "character",
+      "native_data_global_id": 34000040
+    },
+    "electro_dragon": {
+      "archetype_key": "form:ElectroDragon",
+      "entity_kind": "character",
+      "native_data_global_id": 34000067
+    },
+    "electro_giant": {
+      "archetype_key": "form:ElectroGiant",
+      "entity_kind": "character",
+      "native_data_global_id": 34000083
+    },
+    "electro_spirit": {
+      "archetype_key": "form:ElectroSpirit",
+      "entity_kind": "character",
+      "native_data_global_id": 34000084
+    },
+    "electro_wizard": {
+      "archetype_key": "form:ElectroWizard",
+      "entity_kind": "character",
+      "native_data_global_id": 34000041
+    },
+    "elite_barbarian": {
+      "archetype_key": "form:AngryBarbarian",
+      "entity_kind": "character",
+      "native_data_global_id": 34000042
+    },
+    "elixir_collector": {
+      "archetype_key": "form:ElixirCollector",
+      "entity_kind": "building",
+      "native_data_global_id": 35000009
+    },
+    "elixir_golem_large": {
+      "archetype_key": "form:ElixirGolem4",
+      "entity_kind": "character",
+      "native_data_global_id": 34000071
+    },
+    "elixir_golem_medium": {
+      "archetype_key": "form:ElixirGolem2",
+      "entity_kind": "character",
+      "native_data_global_id": 34000070
+    },
+    "elixir_golem_small": {
+      "archetype_key": "form:ElixirGolem1",
+      "entity_kind": "character",
+      "native_data_global_id": 34000069
+    },
+    "executioner": {
+      "archetype_key": "form:AxeMan",
+      "entity_kind": "character",
+      "native_data_global_id": 34000043
+    },
+    "fire_spirit": {
+      "archetype_key": "form:FireSpirits",
+      "entity_kind": "character",
+      "native_data_global_id": 34000032
+    },
+    "firecracker": {
+      "archetype_key": "form:Firecracker",
+      "entity_kind": "character",
+      "native_data_global_id": 34000074
+    },
+    "fisherman": {
+      "archetype_key": "form:Fisherman",
+      "entity_kind": "character",
+      "native_data_global_id": 34000068
+    },
+    "flying_machine": {
+      "archetype_key": "form:DartBarrell",
+      "entity_kind": "character",
+      "native_data_global_id": 34000057
+    },
+    "furnace": {
+      "archetype_key": "form:Furnace_rework",
+      "entity_kind": "character",
+      "native_data_global_id": 4162986129
+    },
+    "giant": {
+      "archetype_key": "form:Giant",
+      "entity_kind": "character",
+      "native_data_global_id": 34000003
+    },
+    "giant_skeleton": {
+      "archetype_key": "form:GiantSkeleton",
+      "entity_kind": "character",
+      "native_data_global_id": 34000020
+    },
+    "goblin": {
+      "archetype_key": "form:Goblin",
+      "entity_kind": "character",
+      "native_data_global_id": 34000002
+    },
+    "goblin_cage": {
+      "archetype_key": "form:GoblinCage",
+      "entity_kind": "building",
+      "native_data_global_id": 35000025
+    },
+    "goblin_demolisher": {
+      "archetype_key": "form:GoblinDemolisher",
+      "entity_kind": "character",
+      "native_data_global_id": 1613230935
+    },
+    "goblin_drill": {
+      "archetype_key": "form:GoblinDrill",
+      "entity_kind": "building",
+      "native_data_global_id": 35000058
+    },
+    "goblin_giant": {
+      "archetype_key": "form:GoblinGiant",
+      "entity_kind": "character",
+      "native_data_global_id": 34000061
+    },
+    "goblin_hut": {
+      "archetype_key": "form:GoblinHut_Rework",
+      "entity_kind": "building",
+      "native_data_global_id": 1959820449
+    },
+    "goblin_machine": {
+      "archetype_key": "form:GoblinMachine",
+      "entity_kind": "character",
+      "native_data_global_id": 4145715956
+    },
+    "goblinstein": {
+      "archetype_key": "form:goblinstein",
+      "entity_kind": "character",
+      "native_data_global_id": 1369946620
+    },
+    "goblinstein_doctor": {
+      "archetype_key": "form:goblinstein_doctor",
+      "entity_kind": "character",
+      "native_data_global_id": 4047250230
+    },
+    "golden_knight": {
+      "archetype_key": "form:GoldenKnight",
+      "entity_kind": "character",
+      "native_data_global_id": 34000092
+    },
+    "golem": {
+      "archetype_key": "form:Golem",
+      "entity_kind": "character",
+      "native_data_global_id": 34000010
+    },
+    "golemite": {
+      "archetype_key": "form:Golemite",
+      "entity_kind": "character",
+      "native_data_global_id": 34000011
+    },
+    "guard": {
+      "archetype_key": "form:SkeletonWarrior",
+      "entity_kind": "character",
+      "native_data_global_id": 34000027
+    },
+    "heal_spirit": {
+      "archetype_key": "form:HealSpirit",
+      "entity_kind": "character",
+      "native_data_global_id": 34000072
+    },
+    "hog_rider": {
+      "archetype_key": "form:HogRider",
+      "entity_kind": "character",
+      "native_data_global_id": 34000021
+    },
+    "hunter": {
+      "archetype_key": "form:Hunter",
+      "entity_kind": "character",
+      "native_data_global_id": 34000048
+    },
+    "ice_golem": {
+      "archetype_key": "form:IceGolemite",
+      "entity_kind": "character",
+      "native_data_global_id": 34000036
+    },
+    "ice_spirit": {
+      "archetype_key": "form:IceSpirits",
+      "entity_kind": "character",
+      "native_data_global_id": 34000031
+    },
+    "ice_wizard": {
+      "archetype_key": "form:IceWizard",
+      "entity_kind": "character",
+      "native_data_global_id": 34000023
+    },
+    "inferno_dragon": {
+      "archetype_key": "form:InfernoDragon",
+      "entity_kind": "character",
+      "native_data_global_id": 34000038
+    },
+    "inferno_tower": {
+      "archetype_key": "form:InfernoTower",
+      "entity_kind": "building",
+      "native_data_global_id": 35000005
+    },
+    "knight": {
+      "archetype_key": "form:Knight",
+      "entity_kind": "character",
+      "native_data_global_id": 34000000
+    },
+    "lava_hound": {
+      "archetype_key": "form:LavaHound",
+      "entity_kind": "character",
+      "native_data_global_id": 34000028
+    },
+    "lava_pup": {
+      "archetype_key": "form:LavaPups",
+      "entity_kind": "character",
+      "native_data_global_id": 34000029
+    },
+    "little_prince": {
+      "archetype_key": "form:LittlePrince",
+      "entity_kind": "character",
+      "native_data_global_id": 2349794045
+    },
+    "lumberjack": {
+      "archetype_key": "form:RageBarbarian",
+      "entity_kind": "character",
+      "native_data_global_id": 34000030
+    },
+    "magic_archer": {
+      "archetype_key": "form:EliteArcher",
+      "entity_kind": "character",
+      "native_data_global_id": 34000062
+    },
+    "mega_knight": {
+      "archetype_key": "form:MegaKnight",
+      "entity_kind": "character",
+      "native_data_global_id": 34000054
+    },
+    "mega_minion": {
+      "archetype_key": "form:MegaMinion",
+      "entity_kind": "character",
+      "native_data_global_id": 34000037
+    },
+    "mighty_miner": {
+      "archetype_key": "form:MightyMiner",
+      "entity_kind": "character",
+      "native_data_global_id": 34000077
+    },
+    "miner": {
+      "archetype_key": "form:Miner",
+      "entity_kind": "character",
+      "native_data_global_id": 34000033
+    },
+    "minion": {
+      "archetype_key": "form:Minion",
+      "entity_kind": "character",
+      "native_data_global_id": 34000005
+    },
+    "minipekka": {
+      "archetype_key": "form:MiniPekka",
+      "entity_kind": "character",
+      "native_data_global_id": 34000016
+    },
+    "monk": {
+      "archetype_key": "form:Monk",
+      "entity_kind": "character",
+      "native_data_global_id": 34000098
+    },
+    "mortar": {
+      "archetype_key": "form:Mortar",
+      "entity_kind": "building",
+      "native_data_global_id": 35000004
+    },
+    "mother_witch": {
+      "archetype_key": "form:WitchMother",
+      "entity_kind": "character",
+      "native_data_global_id": 34000080
+    },
+    "musketeer": {
+      "archetype_key": "form:Musketeer",
+      "entity_kind": "character",
+      "native_data_global_id": 34000014
+    },
+    "night_witch": {
+      "archetype_key": "form:DarkWitch",
+      "entity_kind": "character",
+      "native_data_global_id": 34000049
+    },
+    "pekka": {
+      "archetype_key": "form:Pekka",
+      "entity_kind": "character",
+      "native_data_global_id": 34000004
+    },
+    "phoenix_egg": {
+      "archetype_key": "form:PhoenixEgg",
+      "entity_kind": "character",
+      "native_data_global_id": 34000109
+    },
+    "prince": {
+      "archetype_key": "form:Prince",
+      "entity_kind": "character",
+      "native_data_global_id": 34000018
+    },
+    "princess": {
+      "archetype_key": "form:Princess",
+      "entity_kind": "character",
+      "native_data_global_id": 34000025
+    },
+    "ram_rider": {
+      "archetype_key": "form:RamRider",
+      "entity_kind": "character",
+      "native_data_global_id": 34000065
+    },
+    "rascal_boy": {
+      "archetype_key": "form:RascalBoy",
+      "entity_kind": "character",
+      "native_data_global_id": 34000052
+    },
+    "rascal_girl": {
+      "archetype_key": "form:RascalGirl",
+      "entity_kind": "character",
+      "native_data_global_id": 34000055
+    },
+    "royal_ghost": {
+      "archetype_key": "form:Ghost",
+      "entity_kind": "character",
+      "native_data_global_id": 34000046
+    },
+    "royal_giant": {
+      "archetype_key": "form:RoyalGiant",
+      "entity_kind": "character",
+      "native_data_global_id": 34000024
+    },
+    "royal_hog": {
+      "archetype_key": "form:RoyalHog",
+      "entity_kind": "character",
+      "native_data_global_id": 34000059
+    },
+    "royal_recruit": {
+      "archetype_key": "form:Recruit",
+      "entity_kind": "character",
+      "native_data_global_id": 34000051
+    },
+    "rune_giant": {
+      "archetype_key": "form:GiantBuffer",
+      "entity_kind": "character",
+      "native_data_global_id": 3682963355
+    },
+    "skeleton": {
+      "archetype_key": "form:Skeleton",
+      "entity_kind": "character",
+      "native_data_global_id": 34000008
+    },
+    "skeleton_barrel": {
+      "archetype_key": "form:DartBarrell",
+      "entity_kind": "character",
+      "native_data_global_id": 34000057
+    },
+    "skeleton_dragon": {
+      "archetype_key": "form:SkeletonDragon",
+      "entity_kind": "character",
+      "native_data_global_id": 34000082
+    },
+    "skeleton_king": {
+      "archetype_key": "form:SkeletonKing",
+      "entity_kind": "character",
+      "native_data_global_id": 34000086
+    },
+    "sparky": {
+      "archetype_key": "form:ZapMachine",
+      "entity_kind": "character",
+      "native_data_global_id": 34000034
+    },
+    "spear_goblin": {
+      "archetype_key": "form:SpearGoblin",
+      "entity_kind": "character",
+      "native_data_global_id": 34000019
+    },
+    "suspicious_bush": {
+      "archetype_key": "form:SuspiciousBush",
+      "entity_kind": "character",
+      "native_data_global_id": 3589612945
+    },
+    "tesla": {
+      "archetype_key": "form:Tesla",
+      "entity_kind": "building",
+      "native_data_global_id": 35000008
+    },
+    "tombstone": {
+      "archetype_key": "form:Tombstone",
+      "entity_kind": "building",
+      "native_data_global_id": 35000011
+    },
+    "valkyrie": {
+      "archetype_key": "form:Valkyrie",
+      "entity_kind": "character",
+      "native_data_global_id": 34000012
+    },
+    "wall_breaker": {
+      "archetype_key": "form:Wallbreaker",
+      "entity_kind": "character",
+      "native_data_global_id": 34000058
+    },
+    "witch": {
+      "archetype_key": "form:Witch",
+      "entity_kind": "character",
+      "native_data_global_id": 34000007
+    },
+    "wizard": {
+      "archetype_key": "form:Wizard",
+      "entity_kind": "character",
+      "native_data_global_id": 34000017
+    },
+    "x_bow": {
+      "archetype_key": "form:Xbow",
+      "entity_kind": "building",
+      "native_data_global_id": 35000010
+    }
+  },
+  "unresolved": {
+    "bomb": [],
+    "giant_snowball": [],
+    "hog": [],
+    "phoenix_large": [],
+    "phoenix_small": [],
+    "royal_guardian": [],
+    "spirit_empress": [],
+    "spirit_empress_mounted": [],
+    "zappy": []
+  }
+}

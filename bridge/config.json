@@ -1,0 +1,14 @@
+{
+  "device": "cuda",
+  "force_act_after_wait": true,
+  "prioritize_defense": true,
+  "opponent_initial_elixir": 5.0,
+  "poll_interval": 0.2,
+  "request_timeout": 10.0,
+  "max_action_age": 1.5,
+  "skip_unknown_entities": true,
+  "tower_max_hitpoints": {
+    "princess": 2434.0,
+    "king": 4000.0
+  }
+}

@@ -1,0 +1,16 @@
+diff --git a/native_runner/training/v4/serve_policy.py b/native_runner/training/v4/serve_policy.py
+index 3ca6ab3..9645e27 100644
+--- a/native_runner/training/v4/serve_policy.py
++++ b/native_runner/training/v4/serve_policy.py
+@@ -55,7 +55,10 @@ class PolicyService:
+             return {"ok": True}
+         if observation.tick < FIRST_POLICY_DECISION_TICK:
+             raise ValueError("use observe during the initial warmup ticks")
+-        decision = self.session.decide(observation)
++        force_act = request.get("force_act", False)
++        if not isinstance(force_act, bool):
++            raise ValueError("force_act must be a boolean")
++        decision = self.session.decide(observation, force_act=force_act)
+         return {
+             "ok": True,
+             "tick": observation.tick,

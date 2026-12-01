@@ -1,0 +1,592 @@
+import itertools
+import threading
+import time
+from collections import deque
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from typing import Literal, Protocol
+
+import numpy as np
+from loguru import logger
+
+from clashroyalebuildabot.actions.generic.action import Action
+from clashroyalebuildabot.bot.plays import (
+    HAND_SIZE,
+    Play,
+    PlayRejected,
+    PlayRequest,
+    PlayRequests,
+    PlayResult,
+    Reason,
+    check,
+)
+from clashroyalebuildabot.bot.policy import Policy, ScoringPolicy
+from clashroyalebuildabot.bot.visualizer import FrameCallback, Visualizer
+from clashroyalebuildabot.config import Config
+from clashroyalebuildabot.constants.device_screen import (
+    DISPLAY_HEIGHT,
+    HAND_CARD_BOXES,
+    TILE_HEIGHT,
+    TILE_INIT_X,
+    TILE_INIT_Y,
+    TILE_WIDTH,
+)
+from clashroyalebuildabot.detectors.state_reader import StateReader
+from clashroyalebuildabot.emulator import Emulator
+from clashroyalebuildabot.game import ScreenName, Screens
+from clashroyalebuildabot.game.cards import Card
+from clashroyalebuildabot.game.state import State
+
+# Screens the bot just waits through.
+WAITING_SCREENS = {ScreenName.UNKNOWN}
+# Seconds between looks at a screen outside a battle. Nothing there needs
+# an answer faster.
+SCREEN_POLL_DELAY = 0.5
+# The most steps a second: the bot reads the screen and decides what to
+# play at most this often, on a fixed schedule.
+MAX_FPS = 10
+STEP_PERIOD = 1 / MAX_FPS
+# How many recent frames' times the bot remembers, to tell how old the
+# frame a client decided on is.
+FRAME_HISTORY = 256
+
+# Frame numbers, unique for the life of the process, so a frame number from
+# one run of the bot can't be mistaken for one from the next.
+_frame_numbers = itertools.count(1)
+
+
+class Device(Protocol):
+    """The phone, or an emulator: frames from it, and taps on it."""
+
+    def take_screenshot(self) -> np.ndarray | None: ...
+    def click(self, x: float, y: float) -> None: ...
+    def tap_sequence(self, points: Sequence[tuple[float, float]]) -> None: ...
+    def load_deck(self, cards: Sequence[Card]) -> None: ...
+    def close(self) -> None: ...
+
+
+class StateSource(Protocol):
+    """Reads the game's state from a frame."""
+
+    def run(self, image: np.ndarray) -> State | None: ...
+    def record_play(
+        self, card: Card, tile_x: int, tile_y: int, now: float
+    ) -> None: ...
+    def close(self) -> None: ...
+
+
+class FrameViewer(Protocol):
+    """Shows or saves each frame with what was read from it."""
+
+    def run(self, image: np.ndarray, state: State) -> None: ...
+
+
+PlayStatus = Literal["confirmed", "failed", "unconfirmed"]
+
+
+@dataclass(frozen=True)
+class PlayResolution:
+    # The frame returned by POST /play, rather than the confirming frame.
+    frame: int
+    card_id: int
+    status: PlayStatus
+
+
+@dataclass
+class PendingPlay:
+    """A tap submitted on a particular frame, awaiting visual evidence."""
+
+    card: Card
+    index: int
+    # Where it was tapped, in tiles.
+    tile_x: int
+    tile_y: int
+    # Elixir just before the play.
+    elixir: int
+    started: float
+    deadline: float
+    frame: int
+    saw_drop: bool = False
+    previous_elixir: int | None = None
+    spent_frames: int = 0
+    unchanged_frames: int = 0
+    replacement: Card | None = None
+    replacement_frames: int = 0
+
+    def observe(
+        self, state: State, *, now: float, fresh: bool
+    ) -> PlayStatus | None:
+        if fresh:
+            hand = state.cards[1 : 1 + HAND_SIZE]
+            complete = (
+                len(hand) == HAND_SIZE
+                and len({card.id_ for card in hand if card is not None})
+                == HAND_SIZE
+            )
+            drop = self.elixir - state.elixir
+            self.saw_drop |= drop > 0 or (
+                self.previous_elixir is not None
+                and state.elixir < self.previous_elixir
+            )
+            self.previous_elixir = state.elixir
+            self.spent_frames = (
+                self.spent_frames + 1 if drop == self.card.cost else 0
+            )
+
+            replacement = (
+                hand[self.index]
+                if complete and self.card not in hand
+                else None
+            )
+            if replacement is not None and replacement == self.replacement:
+                self.replacement_frames += 1
+            else:
+                self.replacement_frames = int(replacement is not None)
+            self.replacement = replacement
+            if self.spent_frames >= 2 or self.replacement_frames >= 2:
+                return "confirmed"
+
+            unchanged = (
+                complete and hand[self.index] == self.card and drop <= 0
+            )
+            if now >= self.deadline and unchanged and not self.saw_drop:
+                self.unchanged_frames += 1
+            else:
+                self.unchanged_frames = 0
+            if self.unchanged_frames >= 2:
+                return "failed"
+
+        # Give slow captures one more confirmation window, then let other cards play.
+        if now >= self.deadline + (self.deadline - self.started):
+            return "unconfirmed"
+        return None
+
+
+@dataclass(frozen=True)
+class Observation:
+    """One frame's State, as the bot read it."""
+
+    frame: int
+    # When it was read: time.time(), for clients, and time.monotonic(), for
+    # telling its age.
+    time: float
+    monotonic: float
+    state: State
+    # The card the bot last played, while the frames don't yet show it
+    # played. The bot won't play again until they do.
+    pending: PendingPlay | None
+    # Wall-clock seconds since the first frame of this battle. This remains
+    # available when a trainer battle has no timer HUD.
+    battle_elapsed: float | None = None
+    last_play_resolution: PlayResolution | None = None
+
+
+type ObservationCallback = Callable[[Observation], None]
+
+
+class Bot:
+    def __init__(
+        self,
+        actions: Sequence[type[Action]],
+        config: Config,
+        on_frame: FrameCallback | None = None,
+        *,
+        on_observation: ObservationCallback | None = None,
+        policy: Policy | None = None,
+        device: Device | None = None,
+        state_reader: StateSource | None = None,
+        visualizer: FrameViewer | None = None,
+    ) -> None:
+        """Without ``device``, ``state_reader`` or ``visualizer``, the bot makes
+        its own from ``config``. Either way it owns them, and closes the
+        device and the state reader when it stops.
+
+        Without ``policy``, ``config.bot.policy`` decides: the built-in
+        ScoringPolicy, or none (external), so the bot plays what's sent to
+        ``requests``. ``on_observation`` is called with every frame read.
+        """
+        self.actions = actions
+        self.auto_start = config.bot.auto_start_game
+        self.end_of_game_clicked = False
+        self.bypass_end_of_game_clicked = False
+        self._stop_event = threading.Event()
+        self._pause_event = threading.Event()
+
+        # The StateReader checks the deck size, before the emulator is created.
+        cards = [action.CARD for action in actions]
+        if policy is None and config.bot.policy == "builtin":
+            policy = ScoringPolicy(actions)
+        # None: external. Plays come from requests.
+        self.policy = policy
+        self.requests = PlayRequests()
+        self.on_observation = on_observation
+        self.observation: Observation | None = None
+        self._battle_started_at: float | None = None
+        self._frame_times: deque[tuple[int, float]] = deque(
+            maxlen=FRAME_HISTORY
+        )
+
+        # The longest the bot waits for a card it played to show as played.
+        self.play_action_delay = config.ingame.play_action
+        self.pending_play: PendingPlay | None = None
+        self.last_play_resolution: PlayResolution | None = None
+        self._last_screenshot: np.ndarray | None = None
+        self._fresh_frame = False
+        if visualizer is None:
+            visualizer = Visualizer(
+                **config.visuals.model_dump(), on_frame=on_frame
+            )
+        self.visualizer = visualizer
+        if state_reader is None:
+            state_reader = StateReader(cards=cards)
+        self.state_reader = state_reader
+
+        # The emulator owns a screen-recording process and a frame thread,
+        # so it is created last and closed again if anything after it fails.
+        if device is None:
+            device = Emulator(
+                device_serial=config.adb.device_serial,
+                frame_source=config.adb.frame_source,
+            )
+        self.emulator = device
+        try:
+            if config.bot.load_deck:
+                self.emulator.load_deck(cards)
+                # Pause so the user can finish copying the deck in Clash
+                # Royale before the bot taps anything.
+                self._pause_event.set()
+                logger.info(
+                    "Opened the deck link on the device. Copy the deck in "
+                    "Clash Royale, then resume the bot."
+                )
+        except BaseException:
+            self.emulator.close()
+            raise
+
+    def _log_and_wait(self, prefix: str, delay: float) -> None:
+        suffix = ""
+        if delay > 1:
+            suffix = "s"
+        message = f"{prefix}. Waiting for {delay} second{suffix}."
+        logger.info(message)
+        # Returns early if stop() is called, so stopping is never delayed.
+        self._stop_event.wait(delay)
+
+    @property
+    def is_paused(self) -> bool:
+        return self._pause_event.is_set()
+
+    def pause(self) -> None:
+        if not self.is_paused:
+            self._pause_event.set()
+            logger.info("Bot paused.")
+
+    def resume(self) -> None:
+        if self.is_paused:
+            self._pause_event.clear()
+            logger.info("Bot resumed.")
+
+    def toggle_pause(self) -> None:
+        if self.is_paused:
+            self.resume()
+        else:
+            self.pause()
+
+    @staticmethod
+    def _get_tile_centre(tile_x: int, tile_y: int) -> tuple[float, float]:
+        x = TILE_INIT_X + (tile_x + 0.5) * TILE_WIDTH
+        y = DISPLAY_HEIGHT - TILE_INIT_Y - (tile_y + 0.5) * TILE_HEIGHT
+        return x, y
+
+    @staticmethod
+    def _get_card_centre(card_n: int) -> tuple[float, float]:
+        left, top, right, bottom = HAND_CARD_BOXES[card_n]
+        return (left + right) / 2, (top + bottom) / 2
+
+    @property
+    def is_external(self) -> bool:
+        """Whether the bot plays what clients ask for, not its own policy."""
+        return self.policy is None
+
+    def compute_state(self) -> State | None:
+        screenshot = self.emulator.take_screenshot()
+        if screenshot is None:
+            return None
+        self._fresh_frame = screenshot is not self._last_screenshot
+        self._last_screenshot = screenshot
+        state = self.state_reader.run(screenshot)
+        if state is not None:
+            self.visualizer.run(screenshot, state)
+        return state
+
+    def play(self, play: Play) -> None:
+        """Tap the card, then the tile."""
+        card_centre = self._get_card_centre(play.hand_index)
+        tile_centre = self._get_tile_centre(play.tile_x, play.tile_y)
+        self.emulator.tap_sequence([card_centre, tile_centre])
+
+    def _observe(self, state: State) -> None:
+        now = time.monotonic()
+        pending = self.pending_play
+        if self.is_external and pending is not None:
+            if state.screen == ScreenName.IN_GAME:
+                status = pending.observe(
+                    state, now=now, fresh=self._fresh_frame
+                )
+            else:
+                status = "unconfirmed"
+            if status is not None:
+                if status == "confirmed":
+                    self.state_reader.record_play(
+                        pending.card, pending.tile_x, pending.tile_y, now
+                    )
+                self.last_play_resolution = PlayResolution(
+                    pending.frame, pending.card.id_, status
+                )
+                self.pending_play = None
+                logger.debug(
+                    f"{pending.card.name}: {status} after {now - pending.started:.2f} seconds."
+                )
+        elif not self.is_external:
+            if state.screen == ScreenName.IN_GAME:
+                self._waiting_for_builtin_play(state)
+            else:
+                self.pending_play = None
+        if state.screen not in (ScreenName.IN_GAME, ScreenName.UNKNOWN):
+            self.last_play_resolution = None
+        frame = next(_frame_numbers)
+        now_wall = time.time()
+        if state.screen == ScreenName.IN_GAME:
+            if self._battle_started_at is None:
+                self._battle_started_at = now_wall
+            battle_elapsed = max(0.0, now_wall - self._battle_started_at)
+        else:
+            self._battle_started_at = None
+            battle_elapsed = None
+        self._frame_times.append((frame, now))
+        self.observation = Observation(
+            frame=frame,
+            time=now_wall,
+            monotonic=now,
+            state=state,
+            pending=self.pending_play,
+            battle_elapsed=battle_elapsed,
+            last_play_resolution=self.last_play_resolution,
+        )
+        if self.on_observation is not None:
+            self.on_observation(self.observation)
+
+    def _frame_time(self, frame: int) -> float | None:
+        for number, read_at in reversed(self._frame_times):
+            if number == frame:
+                return read_at
+        return None
+
+    def _click_screen(self, name: ScreenName) -> None:
+        click_xy = Screens.get(name).click_xy
+        if click_xy is None:
+            raise ValueError(f"{name} screen has no click coordinates")
+        self.emulator.click(*click_xy)
+
+    def step(self, state: State | None) -> State | None:
+
+        old_screen = state.screen if state else None
+        state = self.compute_state()
+        if state is None:
+            return state
+        self._observe(state)
+
+        new_screen = state.screen
+        if new_screen != old_screen:
+            logger.info(f"New screen state: {new_screen}")
+        if new_screen != ScreenName.IN_GAME:
+            self.requests.reject_waiting(
+                Reason.NOT_IN_BATTLE, f"Not in a battle: on {new_screen}."
+            )
+
+        # Wait here, before the end-of-game flags below are cleared, so a
+        # flicker through one of these screens can't cause a second tap.
+        if new_screen in WAITING_SCREENS:
+            self._log_and_wait(
+                f"Waiting on the {new_screen} screen", SCREEN_POLL_DELAY
+            )
+            return state
+
+        if new_screen == ScreenName.END_OF_GAME:
+            if not self.end_of_game_clicked:
+                self._click_screen(ScreenName.END_OF_GAME)
+                self.end_of_game_clicked = True
+                self._log_and_wait("Clicked END_OF_GAME screen", 2)
+            return state
+        self.end_of_game_clicked = False
+
+        if new_screen == ScreenName.BYPASS_END_OF_GAME:
+            if not self.bypass_end_of_game_clicked:
+                self._click_screen(ScreenName.BYPASS_END_OF_GAME)
+                self.bypass_end_of_game_clicked = True
+                self._log_and_wait("Clicked BYPASS_END_OF_GAME screen", 2)
+            return state
+        self.bypass_end_of_game_clicked = False
+
+        if self.auto_start and new_screen == ScreenName.LOBBY:
+            self._click_screen(ScreenName.LOBBY)
+            self._log_and_wait("Starting game", 2)
+            return state
+
+        # Only play cards in a battle, never in the lobby.
+        if new_screen != ScreenName.IN_GAME:
+            self._log_and_wait(
+                f"Waiting on the {new_screen} screen", SCREEN_POLL_DELAY
+            )
+            return state
+
+        self._handle_game_step(state)
+        return state
+
+    def _waiting_for_builtin_play(self, state: State) -> bool:
+        """Keep the built-in policy's frame-by-frame play cadence."""
+        pending = self.pending_play
+        if pending is None:
+            return False
+        now = time.monotonic()
+        position = pending.index + 1
+        if (
+            len(state.cards) > position
+            and state.cards[position] != pending.card
+        ) or state.elixir < pending.elixir:
+            logger.debug(
+                f"{pending.card.name} played after {now - pending.started:.2f} seconds."
+            )
+            self.state_reader.record_play(
+                pending.card, pending.tile_x, pending.tile_y, now
+            )
+        elif now < pending.deadline:
+            return True
+        else:
+            logger.debug(
+                f"{pending.card.name} not seen played after {self.play_action_delay} seconds, moving on."
+            )
+        self.pending_play = None
+        return False
+
+    def _handle_game_step(self, state: State) -> None:
+        # The bot never waits after a step in a battle: it looks again at
+        # the next tick (MAX_FPS a second), so it plays as soon as a card
+        # is affordable or worth playing, and as soon as the last card it
+        # played has landed.
+        if self.policy is None:
+            self._serve_request(state)
+            return
+        if self._waiting_for_builtin_play(state):
+            return
+        play = self.policy.choose(state)
+        if play is None:
+            return
+        try:
+            card = check(state, play)
+        except PlayRejected as e:
+            logger.warning(f"The policy chose a play it can't make: {e}")
+            return
+        self._make(play, card, state)
+
+    def _serve_request(self, state: State) -> None:
+        """Make the play a client asked for, if it's still allowed."""
+        request = self.requests.take()
+        if request is None:
+            return
+        try:
+            card = self._check_request(request, state)
+        except PlayRejected as e:
+            logger.debug(f"Refused {request.play}: {e}")
+            request.future.set_exception(e)
+            return
+        logger.info(
+            f"Playing {card.name} at "
+            f"({request.play.tile_x}, {request.play.tile_y}) for a client"
+        )
+        self._make(request.play, card, state)
+        frame = self.observation.frame if self.observation else 0
+        request.future.set_result(
+            PlayResult(card=card, play=request.play, frame=frame)
+        )
+
+    def _check_request(self, request: PlayRequest, state: State) -> Card:
+        if request.frame is not None:
+            read_at = self._frame_time(request.frame)
+            if read_at is None:
+                raise PlayRejected(
+                    Reason.STALE, f"Frame {request.frame} is unknown or old."
+                )
+            age = time.monotonic() - read_at
+            if age > request.max_age:
+                raise PlayRejected(
+                    Reason.STALE,
+                    f"Frame {request.frame} is {age:.2f} seconds old, "
+                    f"older than max_age ({request.max_age}).",
+                )
+        if self.pending_play is not None:
+            raise PlayRejected(
+                Reason.PLAY_PENDING,
+                "The last card played hasn't shown as played yet.",
+            )
+        card = check(state, request.play)
+        if request.expected_card_id is not None and (
+            card.id_ != request.expected_card_id or not self._fresh_frame
+        ):
+            raise PlayRejected(
+                Reason.STALE,
+                "The current frame does not verify the expected card.",
+            )
+        return card
+
+    def _make(self, play: Play, card: Card, state: State) -> None:
+        self.play(play)
+        now = time.monotonic()
+        self.pending_play = PendingPlay(
+            card=card,
+            index=play.hand_index,
+            tile_x=play.tile_x,
+            tile_y=play.tile_y,
+            elixir=state.elixir,
+            started=now,
+            deadline=now + self.play_action_delay,
+            frame=self.observation.frame
+            if self.observation is not None
+            else 0,
+        )
+
+    def run(self) -> None:
+        """Play until stop() is called. Always closes the emulator on exit."""
+        state = None
+        next_step = time.monotonic()
+        try:
+            while not self._stop_event.is_set():
+                if self.is_paused:
+                    self._stop_event.wait(0.1)
+                    continue
+
+                if self._stop_event.wait(next_step - time.monotonic()):
+                    break
+                # The next tick on the schedule. If the last step ran over
+                # by a whole tick or more, the schedule starts again from
+                # now, rather than running the missed ticks back to back on
+                # frames that are already old.
+                now = time.monotonic()
+                next_step += STEP_PERIOD
+                if next_step <= now:
+                    next_step = now + STEP_PERIOD
+
+                state = self.step(state)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            self.requests.reject_waiting(
+                Reason.NOT_RUNNING, "The bot has stopped."
+            )
+            self.state_reader.close()
+            self.emulator.close()
+        logger.info("Thanks for using CRBAB, see you next time!")
+
+    def stop(self) -> None:
+        """Ask run() to return. Safe to call from any thread."""
+        self._stop_event.set()

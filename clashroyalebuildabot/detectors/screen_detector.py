@@ -1,0 +1,151 @@
+"""Tell which screen a frame shows from a few fixed parts of it.
+
+A battle is recognised by its HUD, read with the models the bot reads it
+with anyway: the timer shows a time, read for sure, and the elixir bar is
+there (its number, or its pink fill). Both are needed. The timer stays on
+screen, frozen, through the end-of-battle animation and onto the results
+screen, after the card and elixir bars have gone; and menus have pink of
+their own. Deciding from the frame itself means the bot plays as soon as a
+battle starts and stops as soon as it ends.
+
+Outside a battle, the bot only acts on three screens: the lobby, where it
+taps Battle, and the two layouts of the results screen, where it taps Play
+Again or OK. Each is recognised by its buttons, which look the same whatever
+the arena, event or background behind them. Anything else is UNKNOWN, which
+the bot waits through.
+
+Each button check compares a small thumbnail of where the button should be
+with its own thumbnail, in constants/screen_hashes.py. All of it costs next
+to nothing, so every frame is classified as it arrives.
+"""
+
+import json
+from pathlib import Path
+
+import numpy as np
+
+from clashroyalebuildabot.constants.screen_hashes import BUTTON_HASHES
+from clashroyalebuildabot.constants.screenshot import (
+    ELIXIR_NUMBER_BOX,
+    LOBBY_BATTLE_BOX,
+    RESULTS_CENTRE_OK_BOX,
+    RESULTS_OK_BOX,
+    RESULTS_PLAY_AGAIN_BOX,
+    TIMER_BOX,
+)
+from clashroyalebuildabot.detectors import (
+    digit_model,
+    elixir_reader,
+    timer_reader,
+)
+from clashroyalebuildabot.game import ScreenName
+from clashroyalebuildabot.utils.image import Box, crop
+from clashroyalebuildabot.utils.logger import logger
+from clashroyalebuildabot.utils.thumbnail import from_hex, thumbnail
+
+CALIBRATION_PATH = (
+    Path(__file__).resolve().parents[2] / "screen_overrides.json"
+)
+
+THUMBNAIL_SIZE = (16, 6)
+CALIBRATION_KEYS = frozenset(
+    {"battle", "ok", "play_again", "centre_ok", "result_ok"}
+)
+# How sure of the time the timer model must be to call it a battle. On
+# battle frames it's 0.99 or more; on menus it reads nothing.
+BATTLE_TIMER_CONFIDENCE = 0.95
+
+
+def screen_thumbnail(
+    image: np.ndarray, box: Box, size: tuple[int, int] = THUMBNAIL_SIZE
+) -> np.ndarray:
+    """A box of the frame as colour pixels, 16x6 unless ``size`` is given."""
+    return thumbnail(crop(image, box), size)
+
+
+def _differs(a: np.ndarray, reference: np.ndarray) -> float:
+    """Mean difference per colour channel, out of 255."""
+    return float(np.mean(np.abs(a.astype(np.float32) - reference)))
+
+
+def load_calibration(path: Path | None = None) -> dict[str, str]:
+    """Per-install button thumbnails, as name -> hex, from screen_overrides.json.
+
+    A different game build draws the same buttons a few pixels differently,
+    which pushes an otherwise correct button past the match threshold. The
+    file is produced by tools/calibrate_screens.py from a screenshot of the
+    screen in question, and missing names keep the bundled thumbnails.
+    """
+    target = Path(path) if path is not None else CALIBRATION_PATH
+    if not target.exists():
+        return {}
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        logger.warning(f"Ignoring unusable {target}: {e!s}")
+        return {}
+    return {
+        name: value
+        for name, value in data.items()
+        if isinstance(value, str) and name in CALIBRATION_KEYS
+    }
+
+
+class ScreenDetector:
+    def __init__(
+        self, threshold: float = 20, calibration: bool = True
+    ) -> None:
+        # On real frames a button matches its thumbnail within 5, and
+        # anything else differs by 38 or more.
+        self.threshold = threshold
+        hashes = dict(BUTTON_HASHES)
+        # The centred OK uses the same bundled appearance as the results OK
+        # until this client supplies its own calibration.
+        hashes["centre_ok"] = hashes["ok"]
+        hashes["result_ok"] = hashes["ok"]
+        if calibration:
+            # A different game build draws the same buttons a few pixels
+            # differently. tools/calibrate_screens.py records this
+            # install's version of them in screen_overrides.json.
+            hashes.update(load_calibration())
+        self.references = {
+            name: from_hex(value, THUMBNAIL_SIZE)
+            for name, value in hashes.items()
+        }
+        self.timer = digit_model.load(
+            timer_reader.MODEL_PATH, timer_reader.CHARS
+        )
+        self.elixir = digit_model.load(elixir_reader.MODEL_PATH)
+
+    def in_battle(self, image: np.ndarray) -> bool:
+        """The timer shows a time, read for sure, and the elixir bar is
+        there."""
+        ((text, confidence),) = self.timer.read_scored(
+            [crop(image, TIMER_BOX)]
+        )
+        if (
+            timer_reader.parse(text) is None
+            or confidence < BATTLE_TIMER_CONFIDENCE
+        ):
+            return False
+        (number,) = self.elixir.read([crop(image, ELIXIR_NUMBER_BOX)])
+        return number is not None or elixir_reader.bar_shows(image)
+
+    def _shows(self, image: np.ndarray, button: str, box: Box) -> bool:
+        diff = _differs(screen_thumbnail(image, box), self.references[button])
+        return diff < self.threshold
+
+    def run(self, image: np.ndarray) -> ScreenName:
+        if self.in_battle(image):
+            return ScreenName.IN_GAME
+        if self._shows(image, "battle", LOBBY_BATTLE_BOX):
+            return ScreenName.LOBBY
+        if self._shows(image, "ok", RESULTS_OK_BOX) and self._shows(
+            image, "play_again", RESULTS_PLAY_AGAIN_BOX
+        ):
+            return ScreenName.END_OF_GAME
+        if self._shows(
+            image, "centre_ok", RESULTS_CENTRE_OK_BOX
+        ) or self._shows(image, "result_ok", RESULTS_CENTRE_OK_BOX):
+            return ScreenName.BYPASS_END_OF_GAME
+        return ScreenName.UNKNOWN
