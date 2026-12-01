@@ -1,5 +1,7 @@
 # Royale FirstLight Bridge
 
+[简体中文](README.zh-CN.md) · English
+
 Run FirstLight General through BuildABot's local web UI on Windows with an Android 12L emulator. The integration reads the screen through ADB `screencap` and sends card taps through BuildABot's external-policy API.
 
 - Keeps card submissions pending until the screen confirms a play, with one alternate-tile retry after a confirmed failure.
