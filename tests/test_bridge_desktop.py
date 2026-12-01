@@ -55,3 +55,92 @@ def test_deck_page_reads_cards_row_by_row(monkeypatch):
     assert deck_screen.read_deck_png(data.tobytes()) == tuple(
         Cards.by_name(name).id_ for name in names
     )
+
+
+def test_existing_battle_and_settlement_do_not_arm_a_second_match():
+    emit = Mock()
+    gate = BattleGate(emit)
+    for screen in (ScreenName.IN_GAME, ScreenName.UNKNOWN, ScreenName.IN_GAME):
+        gate.observe(screen)
+        assert gate.phase == "spectating"
+    gate.observe(ScreenName.BYPASS_END_OF_GAME)
+    gate.observe(ScreenName.LOBBY)
+    gate.observe(ScreenName.LOBBY)
+    assert gate.phase == "finished_existing"
+    assert not gate.armed
+
+    gate = BattleGate(emit)
+    for screen in (
+        ScreenName.LOBBY,
+        ScreenName.LOBBY,
+        ScreenName.UNKNOWN,
+        ScreenName.IN_GAME,
+        ScreenName.END_OF_GAME,
+        ScreenName.LOBBY,
+        ScreenName.LOBBY,
+        ScreenName.IN_GAME,
+    ):
+        gate.observe(screen)
+    assert gate.phase == "finished"
+    assert emit.call_args_list.count((("phase", "playing"),)) == 1
+
+
+def test_choose_mumu_requires_explicit_choice_for_multiple_running(
+    monkeypatch, tmp_path
+):
+    from tools.general_desktop import runtime
+    from tools.general_desktop.first_run import SetupOptions
+
+    first = runtime.MuMuInstance("1", "First", "12.0", "127.0.0.1:16416", True)
+    second = runtime.MuMuInstance(
+        "2", "Second", "12.0", "127.0.0.1:16448", True
+    )
+    other = runtime.MuMuInstance("3", "Other", "15.0", "127.0.0.1:16480", True)
+    stopped = runtime.MuMuInstance("4", "Saved", "12.0", "", False)
+    monkeypatch.setattr(
+        runtime.MuMu, "discover", lambda: [first, second, other, stopped]
+    )
+    options = SetupOptions(tmp_path)
+    launcher = runtime.Runtime(Mock(), Mock(), options)
+    launcher.commands.put(("choose_device", "3"))
+    launcher.commands.put(("choose_device", "2"))
+    assert launcher.choose_device(options) == second
+    launcher.emit.assert_any_call("phase", "choose_device")
+
+    options.complete = True
+    options.instance_id = stopped.index
+    assert launcher.choose_device(options) == stopped
+
+
+def test_saved_mumu_can_resolve_adb_after_launch_without_game_input(
+    monkeypatch,
+):
+    from threading import Event
+
+    from tools.general_desktop import runtime
+
+    mumu = runtime.MuMu("", "4")
+    info = Mock(
+        side_effect=[
+            {"is_process_started": False},
+            {
+                "is_process_started": True,
+                "pid": 34,
+                "adb_host_ip": "127.0.0.1",
+                "adb_port": 16448,
+            },
+        ]
+    )
+    launch = Mock()
+    target = Mock(side_effect=["device", "1"])
+    monkeypatch.setattr(mumu, "info", info)
+    monkeypatch.setattr(mumu, "connect", Mock())
+    monkeypatch.setattr(runtime.subprocess, "run", launch)
+    monkeypatch.setattr(runtime, "target", target)
+    assert mumu.prepare(Event(), Event())
+    assert mumu.device == "127.0.0.1:16448"
+    assert launch.call_args.args[0][-1] == "launch"
+    assert [call.args[1:] for call in target.call_args_list] == [
+        ("get-state",),
+        ("shell", "getprop", "sys.boot_completed"),
+    ]

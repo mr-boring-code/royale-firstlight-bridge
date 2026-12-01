@@ -9,6 +9,16 @@ Run FirstLight General on Windows with an Android 12L emulator. The desktop laun
 - Keeps General's normal WAIT policy and the 7-elixir, 2-second `force_act` rule. An early defense decision can use eligible cards and legal tiles in a lane where a friendly princess tower is taking damage.
 - Leaves matchmaking and menu clicks to the player. The launcher stops the bot when it recognizes the results screen.
 
+## Windows player quick start
+
+1. Extract the entire Windows x64 player ZIP to a writable folder. Double-click **General.exe**. On MuMu, start an **Android 12L (SDK 32)** instance with ADB enabled, then open Clash Royale.
+2. The Chinese setup panel checks the vision models, FirstLight environment and General weights, policy compatibility, actual inference, and the game connection. If prompted, download the vision models with **下载识别模型** or select an existing models folder with **使用已有识别模型**. The installer reuses a neighboring `FirstLight_CR` or a folder you select with **选择 FirstLight 文件夹**. **下载或安装 FirstLight** asks before downloading fixed source, weights, and private Python packages. Select **CPU** and click **重试检查** if CUDA inference fails.
+3. If several suitable MuMu instances are running, choose by name, Android version and ADB address and click **连接所选实例**. On the game's **Decks** tab, scroll to the top so all eight cards are visible. Click **读取游戏卡组**, check their order, and confirm.
+4. Return to the lobby and wait for **已就绪，去游戏里点 Battle**. If a new button style is unrecognized, click **我已在大厅，校准 Battle 按钮**, check the outlined button in the preview, and confirm. The app checks another screen before saving its local button sample.
+5. Click **Battle** yourself. General stops at settlement and keeps the final view. Return to the lobby and click **准备下一局** before starting another match. Later launches reuse the saved settings and deck. General can open the saved MuMu instance and game, then verifies the connection again.
+
+The package contains the desktop Python runtime. FirstLight's policy environment uses its own Windows Python environment and does not require the offline Android engine or JDK/NDK. The source ZIP and the local web entry point remain available for developers. Build the player ZIP on Windows from a locked Python 3.12 environment with `python -m tools.build_windows_player <output.zip>`.
+
 ## Windows setup
 
 Use Python 3.12, [uv](https://docs.astral.sh/uv/), Git, and an Android 12L emulator reachable by ADB. Keep this checkout beside [FirstLight CR](https://github.com/Jaasssoooonnnnn/FirstLight_CR). The policy service only needs FirstLight's Python environment and General checkpoint. The visual bridge does not use FirstLight's offline Android engine.

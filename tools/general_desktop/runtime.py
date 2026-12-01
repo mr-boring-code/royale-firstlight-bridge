@@ -9,6 +9,7 @@ import socket
 import subprocess
 import time
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from queue import Empty, Queue
@@ -16,6 +17,8 @@ from threading import Event, Lock, Thread
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
+import cv2
+import numpy as np
 from loguru import logger
 
 import clashroyalebuildabot.bot.controller as controller_module
@@ -51,6 +54,12 @@ from clashroyalebuildabot.constants.screenshot import (
     SCREENSHOT_HEIGHT,
     SCREENSHOT_WIDTH,
 )
+from clashroyalebuildabot.detectors.screen_detector import (
+    CALIBRATED_BUTTON_LIMIT,
+    CALIBRATION_PATH,
+    ScreenDetector,
+    load_calibration,
+)
 from clashroyalebuildabot.emulator import (
     Emulator,
     ScreencapScreen,
@@ -59,7 +68,11 @@ from clashroyalebuildabot.emulator import (
 )
 from clashroyalebuildabot.game.cards import Card, Cards
 from clashroyalebuildabot.game.screens import ScreenName
-from clashroyalebuildabot.install import models_installed
+from clashroyalebuildabot.install import (
+    install_models,
+    models_installed,
+    models_up_to_date,
+)
 from clashroyalebuildabot.jpeg_screen import (
     NO_NEW_IMAGE,
     Frame,
@@ -70,6 +83,14 @@ from tools.start_general import warm_general
 
 from .deck import DeckError, load_ids, save_ids, validated_settings
 from .deck_screen import read_deck_png
+from .first_run import (
+    SetupOptions,
+    fetch_firstlight,
+    import_models,
+    install_policy_environment,
+    policy_python,
+    verify_source,
+)
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -81,14 +102,11 @@ if TYPE_CHECKING:
         Sequence,
     )
 
-    import numpy as np
-
     from clashroyalebuildabot.actions.generic.action import Action
     from clashroyalebuildabot.bot.policy import Policy
     from clashroyalebuildabot.game.state import State
 
 HOST = "127.0.0.1"
-ADB_PORT = 5038
 STATE_DIR = REPO / "debug" / "general-desktop"
 DECK_PATH = STATE_DIR / "deck.json"
 MUMU_MANAGER = (
@@ -115,14 +133,18 @@ class PolicyRejected(DeckError):
 class DesktopPolicy:
     """Use the existing NDJSON transport with deadlines and cancellable reads."""
 
-    def __init__(self, config: BridgeConfig, shutdown: Event) -> None:
+    def __init__(
+        self, config: BridgeConfig, shutdown: Event, python: Path | None = None
+    ) -> None:
         self.shutdown = shutdown
         self.timeout = config.request_timeout
         self.responses = Queue()
         self.building_offsets: dict[int, tuple[float, float]] = {}
         self.process = subprocess.Popen(
             [
-                _python_for(config.firstlight_root),
+                str(python)
+                if python is not None
+                else _python_for(config.firstlight_root),
                 "-B",
                 "-u",
                 str(Path(__file__).with_name("policy_service.py")),
@@ -130,7 +152,11 @@ class DesktopPolicy:
                 config.device,
             ],
             cwd=config.firstlight_root,
-            env={**os.environ, "PYTHONPATH": str(config.firstlight_root)},
+            env={
+                **os.environ,
+                "PYTHONPATH": str(config.firstlight_root),
+                "PYTHONNOUSERSITE": "1",
+            },
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
@@ -212,9 +238,21 @@ class DesktopPolicy:
                     self.stdout.close()
 
 
+def adb_executable() -> Path:
+    installed = Path(ADB_PATH)
+    bundled = MUMU_MANAGER.with_name("adb.exe")
+    if installed.is_file():
+        return installed
+    if not bundled.is_file():
+        raise FileNotFoundError(
+            "找不到 ADB。请安装并打开 Windows 版 MuMu 12L。"
+        )
+    return bundled
+
+
 def adb(*args: str, check: bool = True) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(
-        [ADB_PATH, "-P", str(ADB_PORT), *args],
+        [adb_executable(), *args],
         capture_output=True,
         check=check,
         timeout=10,
@@ -225,34 +263,30 @@ def target(device: str, *args: str, check: bool = True) -> str:
     return adb("-s", device, *args, check=check).stdout.decode("utf-8").strip()
 
 
-def port_open() -> bool:
+def port_open(port: int) -> bool:
     with socket.socket() as probe:
         probe.settimeout(0.2)
-        return probe.connect_ex((HOST, ADB_PORT)) == 0
+        return probe.connect_ex((HOST, port)) == 0
 
 
 @contextmanager
 def dedicated_adb(shutdown: Event) -> Generator[None]:
-    if not Path(ADB_PATH).is_file():
-        raise RuntimeError("找不到本机 BuildABot 的 ADB。")
-    if port_open():
-        raise RuntimeError(
-            f"ADB 端口 {ADB_PORT} 已被占用。请关闭正在使用该端口的启动器。"
-        )
+    executable = adb_executable()
+    with socket.socket() as reservation:
+        reservation.bind((HOST, 0))
+        port = reservation.getsockname()[1]
     process = subprocess.Popen(
-        [ADB_PATH, "-L", f"tcp:{ADB_PORT}", "nodaemon", "server"],
+        [executable, "-L", f"tcp:{port}", "nodaemon", "server"],
         stdout=subprocess.DEVNULL,
     )
     try:
         deadline = time.monotonic() + 8
-        while not port_open():
+        while not port_open(port):
             if shutdown.wait(0.1):
                 raise Shutdown()
             if process.poll() is not None or time.monotonic() >= deadline:
                 raise RuntimeError("General 的专用 ADB 未能启动。")
-        with patch.dict(
-            os.environ, ADB_SERVER_SOCKET=f"tcp:{HOST}:{ADB_PORT}"
-        ):
+        with patch.dict(os.environ, ADB_SERVER_SOCKET=f"tcp:{HOST}:{port}"):
             yield
     finally:
         if process.poll() is None:
@@ -260,10 +294,29 @@ def dedicated_adb(shutdown: Event) -> Generator[None]:
             process.wait(timeout=8)
 
 
+@dataclass(frozen=True)
+class MuMuInstance:
+    index: str
+    name: str
+    version: str
+    address: str
+    running: bool
+
+    @property
+    def suitable(self) -> bool:
+        return self.version.split(".")[0] == "12"
+
+
+def mumu_address(status: dict[str, Any]) -> str:
+    if status.get("adb_host_ip") == HOST and status.get("adb_port"):
+        return f"{HOST}:{status['adb_port']}"
+    return ""
+
+
 class MuMu:
-    def __init__(self, device: str) -> None:
+    def __init__(self, device: str, index: str | None = None) -> None:
         self.device = device
-        self.index = None
+        self.index = index
         self.owned = False
         self.pid = None
 
@@ -278,6 +331,26 @@ class MuMu:
         )
         return status.get(index, status)
 
+    @classmethod
+    def discover(cls) -> list[MuMuInstance]:
+        if not MUMU_MANAGER.is_file():
+            raise FileNotFoundError(
+                "找不到 MuMu 实例管理器。请安装并打开 MuMu 12L。"
+            )
+        statuses = cls.info("all")
+        if "index" in statuses:
+            statuses = {statuses["index"]: statuses}
+        return [
+            MuMuInstance(
+                str(index),
+                str(status["name"]),
+                str(status["android_version"]),
+                mumu_address(status),
+                bool(status["is_android_started"]),
+            )
+            for index, status in statuses.items()
+        ]
+
     def connect(self) -> None:
         if ":" in self.device:
             adb("connect", self.device, check=False)
@@ -288,83 +361,49 @@ class MuMu:
 
         if cancelled():
             return False
-        self.connect()
-        if target(self.device, "get-state", check=False) != "device":
-            if not MUMU_MANAGER.is_file():
-                raise RuntimeError(
-                    f"请打开模拟器，并检查 config.yaml 的 ADB 地址：{self.device}"
-                )
-            instances = self.info("all")
-            matching = [
-                (index, status)
-                for index, status in instances.items()
-                if f"{status['adb_host_ip']}:{status['adb_port']}"
-                == self.device
-            ]
-            if len(matching) != 1:
-                raise RuntimeError(
-                    f"找不到 ADB 地址为 {self.device} 的 MuMu 实例。"
-                )
-            self.index, status = matching[0]
-            if not status["is_process_started"]:
-                if cancelled():
-                    return False
-                self.owned = True
-                self.pid = None
-                subprocess.run(
-                    [str(MUMU_MANAGER), "control", "-v", self.index, "launch"],
-                    check=True,
-                    timeout=30,
-                )
+        assert self.index is not None
+        status = self.info(self.index)
+        if not status["is_process_started"]:
+            if cancelled():
+                return False
+            self.owned = True
+            subprocess.run(
+                [str(MUMU_MANAGER), "control", "-v", self.index, "launch"],
+                check=True,
+                timeout=30,
+            )
         deadline = time.monotonic() + 75
         while not cancelled():
-            self.connect()
+            status = self.info(self.index)
             if (
-                target(self.device, "get-state", check=False) == "device"
-                and target(
-                    self.device,
-                    "shell",
-                    "getprop",
-                    "sys.boot_completed",
-                    check=False,
-                )
-                == "1"
+                self.owned
+                and self.pid is None
+                and status["is_process_started"]
             ):
-                break
+                self.pid = status["pid"]
+            self.device = mumu_address(status)
+            if self.device:
+                self.connect()
+                if (
+                    target(self.device, "get-state", check=False) == "device"
+                    and target(
+                        self.device,
+                        "shell",
+                        "getprop",
+                        "sys.boot_completed",
+                        check=False,
+                    )
+                    == "1"
+                ):
+                    break
             if time.monotonic() >= deadline:
-                raise RuntimeError(
-                    f"MuMu 尚未启动完成，ADB 无法连接 {self.device}。"
-                )
+                raise RuntimeError("MuMu 未启动完成，或实例未启用 ADB。")
             shutdown.wait(1)
         if cancelled():
             return False
         if self.owned and self.pid is None:
             assert self.index is not None
             self.pid = self.info(self.index)["pid"]
-        sdk = target(self.device, "shell", "getprop", "ro.build.version.sdk")
-        if sdk != "32":
-            raise RuntimeError(
-                f"需要 Android 12L（SDK 32），当前为 SDK {sdk}。"
-            )
-        activities = target(
-            self.device, "shell", "dumpsys", "activity", "activities"
-        )
-        resumed = next(
-            (
-                line
-                for line in activities.splitlines()
-                if "topResumedActivity=" in line
-            ),
-            "",
-        )
-        if cancelled():
-            return False
-        if GAME_PACKAGE not in resumed:
-            response = target(
-                self.device, "shell", "am", "start", "-n", GAME_ACTIVITY
-            )
-            if "Error" in response:
-                raise RuntimeError(f"无法打开皇室战争：{response}")
         return not cancelled()
 
     def close(self) -> None:
@@ -454,6 +493,15 @@ class TargetEmulator(Emulator):
 
     def _run_command(self, command: list[str]) -> str:
         return target(self.device_serial, *command)
+
+    def _start_input_shell(self) -> subprocess.Popen:
+        return subprocess.Popen(
+            [adb_executable(), "-s", self.device_serial, "shell", "-T"],
+            cwd=REPO,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
 
     def tap_sequence(self, points: Sequence[tuple[float, float]]) -> None:
         if self.may_play():
@@ -630,10 +678,6 @@ def base_settings() -> tuple[Config, BridgeConfig]:
     config.bot.policy = "external"
     config.bot.auto_start_game = False
     config.bot.load_deck = False
-    if not config.adb.device_serial:
-        raise RuntimeError(
-            "请在 config.yaml 中设置模拟器的 adb.device_serial。"
-        )
     config.adb.frame_source = "screencap"
     config.visuals.show_images = True
     config.visuals.save_images = False
@@ -703,13 +747,39 @@ def read_game_deck(device: str) -> tuple[int, ...]:
     return read_deck_png(data)
 
 
+def capture_game(device: str) -> np.ndarray:
+    raw = adb("-s", device, "exec-out", "screencap", "-p").stdout
+    if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise RuntimeError("ADB 没有返回有效的 PNG 截图。")
+    decoded = cv2.imdecode(
+        np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR
+    )
+    if (
+        decoded is None
+        or not 0.50 < decoded.shape[1] / decoded.shape[0] < 0.62
+    ):
+        raise RuntimeError("截图无法读取或不是竖屏。请让 MuMu 保持竖屏。")
+    return resize(cv2.cvtColor(decoded, cv2.COLOR_BGR2RGB), SIZE)
+
+
+def save_lobby_button(button: np.ndarray) -> None:
+    calibration = load_calibration()
+    calibration["desktop_battle"] = button.tobytes().hex()
+    pending = CALIBRATION_PATH.with_suffix(".tmp")
+    pending.write_text(json.dumps(calibration, indent=2), encoding="utf-8")
+    pending.replace(CALIBRATION_PATH)
+
+
 class Runtime:
     def __init__(
         self,
         emit: Callable[[str, Any], None],
         display: Callable[[np.ndarray | None], None],
+        options: SetupOptions | None = None,
     ) -> None:
         self.emit, self.display = emit, display
+        self.options = options
+        self.step = None
         self.shutdown = Event()
         self.halt_game = Event()
         self.commands = Queue()
@@ -718,62 +788,228 @@ class Runtime:
     def run(self) -> None:
         try:
             self.work()
-        except Shutdown:
+        except (Shutdown, InterruptedError):
             pass
         except Exception as error:
             logger.exception("General desktop runtime")
+            if self.step is not None:
+                self.emit("check", (self.step, "error", str(error)))
             self.emit("error", f"General 启动或运行失败。\n{error}")
         finally:
             self.emit("closed", None)
 
+    def checking(self, name: str, detail: str) -> None:
+        self.step = name
+        self.emit("check", (name, "running", detail))
+
+    def checked(self, detail: str) -> None:
+        self.emit("check", (self.step, "ok", detail))
+        self.step = None
+
+    def choose_device(self, options: SetupOptions) -> MuMuInstance:
+        self.checking("adb", "正在查找本机 MuMu 实例。")
+        instances = MuMu.discover()
+        self.emit("instances", instances)
+        if options.complete:
+            for instance in instances:
+                if instance.suitable and (
+                    instance.index == options.instance_id
+                    or (
+                        not options.instance_id
+                        and instance.address == options.serial
+                    )
+                ):
+                    return instance
+        running = {
+            instance.index: instance
+            for instance in instances
+            if instance.running and instance.suitable and instance.address
+        }
+        if len(running) == 1:
+            return next(iter(running.values()))
+        if not running:
+            raise RuntimeError(
+                "请先打开一个已启用 ADB 的 Android 12L 实例，再重试连接。"
+            )
+        self.emit("phase", "choose_device")
+        while not self.shutdown.is_set() and not self.halt_game.is_set():
+            try:
+                command, value = self.commands.get(timeout=0.1)
+            except Empty:
+                continue
+            if command == "choose_device" and value in running:
+                return running[value]
+        raise Shutdown()
+
+    def connect_read_only(
+        self, mumu: MuMu, *, reopen: bool = False
+    ) -> np.ndarray:
+        self.checking("adb", f"正在只读连接 {mumu.device}。")
+        mumu.connect()
+        if target(mumu.device, "get-state", check=False) != "device":
+            raise RuntimeError(
+                f"ADB 无法连接 {mumu.device}。请检查 MuMu 的 ADB 开关与实例端口。"
+            )
+        self.checked(mumu.device)
+        self.checking("android", "正在读取 Android SDK。")
+        sdk = target(mumu.device, "shell", "getprop", "ro.build.version.sdk")
+        if sdk != "32":
+            raise RuntimeError(
+                f"需要 Android 12L（SDK 32），当前为 SDK {sdk}。"
+            )
+        self.checked("Android 12L · SDK 32")
+        self.checking("game", "正在查看前台应用。")
+        if not target(
+            mumu.device, "shell", "pm", "path", GAME_PACKAGE, check=False
+        ).startswith("package:"):
+            raise RuntimeError("所选 MuMu 实例中找不到皇室战争。")
+
+        def foreground() -> bool:
+            activities = target(
+                mumu.device, "shell", "dumpsys", "activity", "activities"
+            )
+            return any(
+                "topResumedActivity=" in line and GAME_PACKAGE in line
+                for line in activities.splitlines()
+            )
+
+        if not foreground():
+            if not reopen:
+                raise RuntimeError(
+                    "请在所选 MuMu 实例打开皇室战争，再点「重试检查」。"
+                )
+            launch = target(
+                mumu.device, "shell", "am", "start", "-n", GAME_ACTIVITY
+            )
+            if "Error" in launch:
+                raise RuntimeError(f"无法打开皇室战争：{launch}")
+            deadline = time.monotonic() + 20
+            while not foreground():
+                if self.shutdown.wait(0.5):
+                    raise Shutdown()
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(
+                        "游戏尚未显示在前台。请在 MuMu 打开游戏并重试。"
+                    )
+        self.checked("游戏安装且在前台")
+        self.checking("capture", "正在读取一帧竖屏画面。")
+        image = capture_game(mumu.device)
+        self.checked("已读取游戏画面")
+        return image
+
     def work(self) -> None:
         self.emit("phase", "loading")
-        require_models()
-        config, baseline = base_settings()
-        semantics = validate(baseline)
-        if (
-            baseline.checkpoint.parent.name != "General"
-            or not baseline.force_act_after_wait
-        ):
-            raise RuntimeError("本机桥接配置没有选用预期的 General 检查点。")
-        with ExitStack() as stack:
-            policy = DesktopPolicy(baseline, self.shutdown)
-            stack.callback(policy.close)
-            catalog = prepare_policy(policy, baseline, semantics)
-            self.emit("catalog", catalog)
-            try:
-                default_ids = tuple(
-                    action.CARD.id_
-                    for action in actions_for_deck(config.bot.deck)
+        config, defaults = base_settings()
+        options = self.options or SetupOptions.load(defaults)
+        self.checking("vision", "正在核对识别模型文件。")
+        if not models_up_to_date():
+            if options.model_source is not None:
+                import_models(options.model_source)
+            elif not options.download_models:
+                raise RuntimeError(
+                    "已缓存的画面识别模型不完整。请点「下载识别模型」。"
                 )
-                ids = load_ids(DECK_PATH, default_ids)
-                current = validated_settings(ids, config, baseline, catalog)
-                confirm_policy_deck(policy, current[2])
-            except (ValueError, OSError) as error:
-                self.emit("notice", str(error))
-                current = None
-            mumu = MuMu(config.adb.device_serial)
-            adb_ready = False
+            else:
+                install_models(
+                    base_url="https://huggingface.co/PBatch23888/clashroyale/resolve/main"
+                )
+        require_models()
+        ScreenDetector()
+        self.checked("模型校验通过")
 
-            def ensure_adb() -> None:
-                nonlocal adb_ready
-                if not adb_ready:
-                    stack.enter_context(dedicated_adb(self.shutdown))
-                    stack.callback(mumu.close)
-                    adb_ready = True
-
-            start = current is not None
-            if current is not None:
-                self.emit("deck", current[0])
+        self.checking(
+            "firstlight",
+            "正在核对 FirstLight 源码、General 权重和 Python 环境。",
+        )
+        if options.install_policy:
+            try:
+                verify_source(options.root)
+            except (FileNotFoundError, ValueError):
+                options.root = fetch_firstlight(self.shutdown)
+                self.emit("options", replace(options))
+            install_policy_environment(options.device, self.shutdown)
+            options.managed = True
+            self.emit("options", replace(options))
+        else:
+            verify_source(options.root)
+        interpreter = policy_python(options)
+        baseline = options.apply(defaults)
+        semantics = validate(baseline)
+        with ExitStack() as stack:
+            policy = DesktopPolicy(baseline, self.shutdown, interpreter)
+            stack.callback(policy.close)
+            environment = policy.request({"op": "environment"}, timeout=90)
+            self.checked(
+                f"General 权重校验通过 · PyTorch {environment['torch']}"
+            )
+            self.checking(
+                "compatibility", "正在检查策略服务协议和 force_act。"
+            )
+            policy.request({"op": "compatibility"}, timeout=30)
+            self.checked("策略协议支持 force_act")
+            self.checking(
+                "inference", f"正在用 {options.device.upper()} 执行离线推理。"
+            )
+            catalog = prepare_policy(policy, baseline, semantics)
+            self.checked(f"{options.device.upper()} 实际推理通过")
+            self.emit("catalog", catalog)
+            self.emit("phase", "connecting")
+            self.checking("adb", "正在启动专用 ADB 服务。")
+            stack.enter_context(dedicated_adb(self.shutdown))
+            selected = self.choose_device(options)
+            saved = options.complete and (
+                selected.index == options.instance_id
+                or (
+                    not options.instance_id
+                    and selected.address == options.serial
+                )
+            )
+            options.complete = saved
+            options.instance_id = selected.index
+            mumu = MuMu(selected.address, selected.index)
+            if saved and not selected.running:
+                stack.callback(mumu.close)
+                if not mumu.prepare(self.shutdown, self.halt_game):
+                    return
+            options.serial = mumu.device
+            config.adb.device_serial = options.serial
+            self.emit("device", options.serial)
+            self.emit("options", replace(options))
+            image = self.connect_read_only(mumu, reopen=saved)
+            configured = tuple(
+                action.CARD.id_ for action in actions_for_deck(config.bot.deck)
+            )
+            current = None
+            if options.complete:
+                try:
+                    ids = (
+                        load_ids(DECK_PATH, configured)
+                        if DECK_PATH.is_file()
+                        else ()
+                    )
+                    current = validated_settings(
+                        ids, config, baseline, catalog
+                    )
+                    confirm_policy_deck(policy, current[2])
+                except (ValueError, OSError) as error:
+                    current = None
+                    self.emit("notice", str(error))
             while not self.shutdown.is_set():
+                current = self.preflight(
+                    image, current, policy, config, baseline, catalog
+                )
                 if (
-                    start
-                    and current is not None
+                    current is not None
                     and not self.halt_game.is_set()
+                    and not self.shutdown.is_set()
                 ):
-                    ensure_adb()
-                    self.emit("phase", "connecting")
-                    if mumu.prepare(self.shutdown, self.halt_game):
+                    options.complete = True
+                    options.save()
+                    self.emit("options", replace(options))
+                    while (
+                        not self.shutdown.is_set()
+                        and not self.halt_game.is_set()
+                    ):
                         applied = self.session(
                             current,
                             policy,
@@ -782,22 +1018,15 @@ class Runtime:
                             baseline,
                             catalog,
                         )
-                        if applied is not None:
-                            current = applied
-                            continue
-                    elif not self.shutdown.is_set():
-                        self.emit("phase", "stopped")
-                else:
-                    self.emit("phase", "stopped")
-                start = False
+                        if applied is None:
+                            break
+                        current = applied
                 while not self.shutdown.is_set():
                     try:
                         command, value = self.commands.get(timeout=0.1)
                     except Empty:
                         continue
                     if command == "read_deck":
-                        ensure_adb()
-                        mumu.connect()
                         self.preview_visible_deck(config, baseline, catalog)
                     elif command in {"apply", "apply_seen"}:
                         applied = self.apply_deck(
@@ -810,9 +1039,112 @@ class Runtime:
                         )
                         if applied is not None:
                             current = applied
-                    elif command == "start" and current is not None:
-                        start = True
+                    elif command == "start":
+                        image = self.connect_read_only(mumu)
                         break
+
+    def preflight(
+        self,
+        image: np.ndarray,
+        current: DeckSettings | None,
+        policy: DesktopPolicy,
+        config: Config,
+        baseline: BridgeConfig,
+        catalog: Collection[int],
+    ) -> DeckSettings | None:
+        self.display(image)
+        if current is None:
+            self.checking("deck", "请在游戏打开 Decks 页，完整显示八张牌。")
+            self.emit("phase", "setup_deck")
+        else:
+            self.emit("deck", current[0])
+            self.checking("deck", "正在确认已保存的卡组。")
+            self.checked("八张已确认的出战牌")
+        detector = ScreenDetector()
+        consecutive = 0
+        candidate = None
+        phase = None
+        previous_screen = None
+        if current is not None:
+            self.checking("lobby", "请回到显示 Battle 按钮的大厅。")
+        while not self.shutdown.is_set() and not self.halt_game.is_set():
+            try:
+                command, value = self.commands.get(timeout=0.25)
+            except Empty:
+                command, value = "", ()
+            if command == "read_deck":
+                self.preview_visible_deck(config, baseline, catalog)
+            elif command == "apply_seen":
+                applied = self.apply_deck(
+                    value, policy, config, baseline, catalog, from_screen=True
+                )
+                if applied is not None:
+                    current = applied
+                    self.checked("已核对并保存八张牌")
+                    self.checking("lobby", "请回到显示 Battle 按钮的大厅。")
+            elif command == "calibrate" and current is not None:
+                observed = capture_game(config.adb.device_serial)
+                candidate = detector.lobby_calibration(observed)
+                if candidate is None:
+                    self.emit(
+                        "import_rejected",
+                        "未找到已选战斗页与金色 Battle 按钮。请回到大厅后重试。",
+                    )
+                else:
+                    self.emit("lobby_preview", observed)
+            elif command == "confirm_lobby" and candidate is not None:
+                observed = capture_game(config.adb.device_serial)
+                second = detector.lobby_calibration(observed)
+                if (
+                    second is None
+                    or float(
+                        np.abs(candidate.astype(np.float32) - second).mean()
+                    )
+                    >= CALIBRATED_BUTTON_LIMIT
+                ):
+                    self.emit(
+                        "import_rejected",
+                        "预览之后画面已经变化。请重新预览 Battle 按钮。",
+                    )
+                else:
+                    save_lobby_button(candidate)
+                    detector = ScreenDetector()
+                    self.emit("calibrated", None)
+                candidate = None
+            elif command == "cancel_lobby":
+                candidate = None
+            image = capture_game(config.adb.device_serial)
+            self.display(image)
+            if current is None:
+                continue
+            screen = detector.run(image)
+            if screen != previous_screen and screen == ScreenName.UNKNOWN:
+                self.emit(
+                    "check",
+                    (
+                        "lobby",
+                        "waiting",
+                        "未识别到大厅。请回到 Battle 页，必要时校准按钮。",
+                    ),
+                )
+            previous_screen = screen
+            if screen == ScreenName.LOBBY and candidate is None:
+                consecutive += 1
+                if consecutive == 2:
+                    self.checked("连续两次识别到大厅与 Battle 按钮")
+                    return current
+            else:
+                consecutive = 0
+            next_phase = (
+                "spectating" if screen == ScreenName.IN_GAME else "setup_lobby"
+            )
+            if next_phase != phase:
+                self.emit("phase", next_phase)
+                phase = next_phase
+        if not self.shutdown.is_set():
+            self.step = None
+            self.emit("phase", "stopped")
+        return current
 
     def preview_visible_deck(
         self,

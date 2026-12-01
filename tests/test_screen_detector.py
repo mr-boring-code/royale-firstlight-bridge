@@ -184,3 +184,40 @@ def test_every_hash_is_a_whole_thumbnail() -> None:
     width, height = THUMBNAIL_SIZE
     for value in BUTTON_HASHES.values():
         assert len(bytes.fromhex(value)) == width * height * 3
+
+
+def test_modern_lobby_has_two_independent_anchors(
+    detector: ScreenDetector,
+) -> None:
+    from clashroyalebuildabot.detectors import screen_detector as screens
+
+    def place(
+        image: np.ndarray, box: tuple[int, int, int, int], pixels: np.ndarray
+    ) -> None:
+        left, top, right, bottom = box
+        # Nearest-neighbor expansion keeps the synthetic anchor values stable.
+        rows = np.arange(bottom - top) * pixels.shape[0] // (bottom - top)
+        columns = np.arange(right - left) * pixels.shape[1] // (right - left)
+        image[top:bottom, left:right] = pixels[rows[:, None], columns]
+
+    image = frame()
+    place(image, LOBBY_BATTLE_BOX, screens.MODERN_BATTLE)
+    assert detector.run(image) == ScreenName.UNKNOWN
+    assert detector.lobby_calibration(image) is None
+    place(image, screens.LOBBY_TAB_BOX, screens.LOBBY_TAB)
+    assert detector.run(image) == ScreenName.LOBBY
+    assert detector.run(battle(image.copy())) == ScreenName.IN_GAME
+
+    # A candidate has a gold footer and light text but a different appearance.
+    candidate = np.full_like(screens.MODERN_BATTLE, (255, 187, 0))
+    candidate[:3, 3:13] = (250, 246, 255)
+    candidate[:4, ::2] = (45, 20, 18)
+    place(image, LOBBY_BATTLE_BOX, candidate)
+    assert detector.run(image) == ScreenName.UNKNOWN
+    learned = detector.lobby_calibration(image)
+    assert learned is not None
+    detector.references["desktop_battle"] = learned
+    assert detector.run(image) == ScreenName.LOBBY
+    left, top, right, bottom = screens.LOBBY_TAB_BOX
+    image[top:bottom, left:right] = 30
+    assert detector.run(image) == ScreenName.UNKNOWN
